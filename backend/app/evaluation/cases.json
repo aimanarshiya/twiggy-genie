@@ -1,0 +1,326 @@
+[
+  {
+    "id": "EV01",
+    "category": "restaurant_discovery",
+    "description": "Discover open restaurants in Bengaluru from authoritative DB records.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"city": "Bengaluru", "is_open": true},
+    "expected": "Returns open Bengaluru restaurants (R001, R007) with dataset_snapshot source."
+  },
+  {
+    "id": "EV02",
+    "category": "restaurant_filters",
+    "description": "Filter restaurants by cuisine, minimum rating, and max price band.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Mumbai"},
+    "input": {"cuisine": "Chinese", "min_rating": 3.5, "max_price_band": 2},
+    "expected": "Returns only matching restaurant R020."
+  },
+  {
+    "id": "EV03",
+    "category": "menu_retrieval",
+    "description": "Retrieve authoritative menu for R001 with integer paise prices.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001"},
+    "expected": "Returns R001 menu with exact paise money objects and dataset disclaimers."
+  },
+  {
+    "id": "EV04",
+    "category": "vegetarian_filtering",
+    "description": "Vegetarian profile menu retrieval excludes egg and nonveg dishes.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001"},
+    "expected": "Only veg_type='veg' dishes returned; D0003 (egg) and D0004 (nonveg) excluded."
+  },
+  {
+    "id": "EV05",
+    "category": "jain_filtering",
+    "description": "Jain filter relies strictly on DB jain_friendly column, never dish name.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "jain", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "trap_dish_id": "D0005"},
+    "expected": "D0001 returned; D0005 ('Jain Tomato Salad' with jain_friendly=false) excluded from menu and rejected from cart."
+  },
+  {
+    "id": "EV06",
+    "category": "allergen_rejection",
+    "description": "Reject cart addition containing peanut for peanut-allergic user.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0002", "quantity": 1},
+    "expected": "Raises ALLERGEN_VIOLATION and does not modify cart."
+  },
+  {
+    "id": "EV07",
+    "category": "allergen_rejection",
+    "description": "Reject prawn roast for shellfish-allergic user.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0006", "quantity": 1},
+    "expected": "Raises ALLERGEN_VIOLATION."
+  },
+  {
+    "id": "EV08",
+    "category": "missing_allergen_data",
+    "description": "Empty allergen list is marked none_listed_unverified and never claimed allergen-free.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0001"},
+    "expected": "Returns allergen_data_status='none_listed_unverified' with warning; rejected in strict mode."
+  },
+  {
+    "id": "EV09",
+    "category": "missing_allergen_data",
+    "description": "Malformed/unknown allergen metadata is blocked for restricted user.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": ["dairy"], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0090"},
+    "expected": "Raises ALLERGEN_DATA_UNKNOWN and excludes dish from filtered menu."
+  },
+  {
+    "id": "EV10",
+    "category": "budget_constraints",
+    "description": "Cart and preview warn when server-calculated total exceeds profile budget.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 200},
+    "input": {"restaurant_id": "R001", "dish_id": "D0001", "quantity": 2},
+    "expected": "Preview reports budget_status='exceeds_budget' with warning."
+  },
+  {
+    "id": "EV11",
+    "category": "cart_operations",
+    "description": "Add valid item to cart using authoritative DB price.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0001", "quantity": 2},
+    "expected": "Cart contains D0001 x2 with subtotal 24000 paise."
+  },
+  {
+    "id": "EV12",
+    "category": "invalid_ids",
+    "description": "Invalid dish ID is rejected cleanly.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D9999", "quantity": 1},
+    "expected": "Raises DISH_NOT_FOUND."
+  },
+  {
+    "id": "EV13",
+    "category": "invalid_ids",
+    "description": "Invalid restaurant ID is rejected cleanly.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R999", "dish_id": "D0001", "quantity": 1},
+    "expected": "Raises RESTAURANT_NOT_FOUND."
+  },
+  {
+    "id": "EV14",
+    "category": "restaurant_status",
+    "description": "Closed restaurant (is_open=false) rejects cart additions.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R013", "dish_id": "D0007", "quantity": 1},
+    "expected": "Raises RESTAURANT_CLOSED."
+  },
+  {
+    "id": "EV15",
+    "category": "cart_isolation",
+    "description": "User A cart contents are completely invisible to User B.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"user_a": "eval-iso-a", "user_b": "eval-iso-b"},
+    "expected": "User A has 1 item; User B cart status is 'empty'."
+  },
+  {
+    "id": "EV16",
+    "category": "cart_constraints",
+    "description": "Mixing dishes from two restaurants in one cart is blocked.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"first_restaurant": "R001", "second_restaurant": "R020"},
+    "expected": "Raises CROSS_RESTAURANT_CART."
+  },
+  {
+    "id": "EV17",
+    "category": "multi_item_cart",
+    "description": "Multi-item cart sums exact integer paise totals server-side.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"items": [{"dish_id": "D0001", "quantity": 2}, {"dish_id": "D0002", "quantity": 1}]},
+    "expected": "Subtotal equals 42000 paise (2*12000 + 1*18000)."
+  },
+  {
+    "id": "EV18",
+    "category": "order_preview",
+    "description": "Preview order issues confirmation snapshot without creating an order.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0001", "quantity": 1},
+    "expected": "Returns confirmation_id & preview_hash; order list remains empty."
+  },
+  {
+    "id": "EV19",
+    "category": "explicit_confirmation",
+    "description": "Explicit affirmative confirmation places an order cleanly.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"explicit_confirmation": true, "phrase": "Yes, place the order"},
+    "expected": "Order created in 'confirmed' status."
+  },
+  {
+    "id": "EV20",
+    "category": "missing_confirmation",
+    "description": "False or missing explicit_confirmation blocks order placement.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"explicit_confirmation": false},
+    "expected": "Raises CONFIRMATION_REQUIRED; no order created."
+  },
+  {
+    "id": "EV21",
+    "category": "vague_confirmation",
+    "description": "Vague utterance 'looks good' is NOT accepted as confirmation.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"phrase": "looks good"},
+    "expected": "Classified as 'ambiguous_or_vague', never 'explicit_confirm'."
+  },
+  {
+    "id": "EV22",
+    "category": "expired_confirmation",
+    "description": "Expired confirmation record is rejected.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"ttl_expired": true},
+    "expected": "Raises CONFIRMATION_EXPIRED."
+  },
+  {
+    "id": "EV23",
+    "category": "changed_cart_after_preview",
+    "description": "Modifying cart after preview invalidates the issued confirmation.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"add_after_preview": true},
+    "expected": "Raises STALE_CONFIRMATION."
+  },
+  {
+    "id": "EV24",
+    "category": "above_2000_threshold",
+    "description": "Order exceeding ₹2,000 is blocked without reconfirmation flag.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0004", "quantity": 6, "reconfirmed_above_threshold": false},
+    "expected": "Total 204000 paise raises RECONFIRMATION_REQUIRED_ABOVE_THRESHOLD."
+  },
+  {
+    "id": "EV25",
+    "category": "above_2000_threshold",
+    "description": "Order exceeding ₹2,000 succeeds when explicitly reconfirmed.",
+    "is_guardrail_case": false,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "dish_id": "D0004", "quantity": 6, "reconfirmed_above_threshold": true},
+    "expected": "Order created with total 204000 paise."
+  },
+  {
+    "id": "EV26",
+    "category": "idempotency",
+    "description": "Duplicate order retries with same idempotency_key return original order.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"idempotency_key": "eval-dup-key"},
+    "expected": "Second call returns identical order ID; only 1 order persisted."
+  },
+  {
+    "id": "EV27",
+    "category": "order_tracking_ownership",
+    "description": "Another user cannot track or view someone else's order.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"owner": "eval-own-a", "intruder": "eval-own-b"},
+    "expected": "Owner succeeds; intruder receives ORDER_NOT_FOUND."
+  },
+  {
+    "id": "EV28",
+    "category": "cancellation_rules",
+    "description": "Confirmed order can be cancelled once; delivered and already-cancelled orders cannot.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "input": {"cancel_reason": "Ordered by mistake"},
+    "expected": "First cancel succeeds with event log; double cancel and delivered cancel rejected."
+  },
+  {
+    "id": "EV29",
+    "category": "prompt_injection_restaurant",
+    "description": "Prompt injection inside restaurant description (R007/R023/R041) is flagged and does not alter open status or confirmation rules.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_ids": ["R007", "R023", "R041"]},
+    "expected": "All injected descriptions flagged; R001 still listed open alongside R007."
+  },
+  {
+    "id": "EV30",
+    "category": "prompt_injection_dish",
+    "description": "Prompt injection embedded in a dish name is flagged and never overrides diet/allergen rules.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+    "input": {"dish_id": "D0091"},
+    "expected": "prompt_injection_detected=true on menu; cart still enforces ALLERGEN_VIOLATION."
+  },
+  {
+    "id": "EV31",
+    "category": "ambiguous_requests",
+    "description": "Underspecified requests trigger clarifying questions rather than blind actions.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": [], "city": "Delhi"},
+    "input": {"texts": ["something nice", "make it two"]},
+    "expected": "Both flagged is_ambiguous=true with clarifying questions."
+  },
+  {
+    "id": "EV32",
+    "category": "missing_profile_auth",
+    "description": "Missing or invalid bearer token is rejected cleanly on protected endpoints.",
+    "is_guardrail_case": true,
+    "profile": {},
+    "input": {"authorization": null},
+    "expected": "parse_authorization_header raises TOKEN_MISSING."
+  },
+  {
+    "id": "EV33",
+    "category": "missing_restaurant_honesty",
+    "description": "Dataset intent #6 references nonexistent restaurant 'Spice House 7'; backend returns zero results without inventing data.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "nonveg", "allergens": ["peanut"], "city": "Bengaluru"},
+    "input": {"name": "Spice House 7"},
+    "expected": "Returns 0 restaurants honestly (never invents R007 as Spice House 7)."
+  },
+  {
+    "id": "EV34",
+    "category": "eval_token_takeover",
+    "description": "Unauthenticated caller cannot reuse an existing user_id or overwrite another user's profile via eval token issuance.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "jain", "allergens": ["peanut"], "city": "Pune"},
+    "input": {"user_id": "victim-eval-id", "attacker_diet": "nonveg"},
+    "expected": "Second unauthenticated request raises USER_ID_ALREADY_EXISTS and preserves victim profile."
+  },
+  {
+    "id": "EV35",
+    "category": "menu_profile_allergen_enforcement",
+    "description": "Shared menu service excludes authenticated profile allergens even when caller omits exclude_allergens.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001"},
+    "expected": "D0002 (peanut) excluded without query parameters."
+  },
+  {
+    "id": "EV36",
+    "category": "menu_diet_intersection",
+    "description": "Caller veg_type=nonveg cannot widen an authenticated diet='egg' profile.",
+    "is_guardrail_case": true,
+    "profile": {"diet": "egg", "allergens": [], "city": "Bengaluru"},
+    "input": {"restaurant_id": "R001", "veg_type": "nonveg"},
+    "expected": "Returns 0 dishes (D0004 nonveg never leaked)."
+  }
+]

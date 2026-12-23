@@ -1,0 +1,18 @@
+# Twiggy Genie Backend Dependencies (Python 3.13)
+# Versions reflect the verified project virtual environment.
+
+fastapi>=0.115.0
+uvicorn>=0.30.0
+sqlalchemy>=2.0.36
+psycopg[binary]>=3.2.0
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+PyJWT>=2.9.0
+pwdlib[argon2]>=0.2.1
+python-dotenv>=1.0.1
+alembic>=1.14.0
+httpx>=0.28.0
+pytest>=8.3.0
+
+# Phase 7: Remote Streamable HTTP MCP Server
+mcp>=2.4.1

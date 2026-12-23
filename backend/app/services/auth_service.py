@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import hmac
+import uuid
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.errors import AuthenticationError, ConflictError, ForbiddenError, ValidationAppError
+from app.core.security import create_access_token, decode_access_token
+from app.models.user import User
+from app.schemas.auth import AuthenticatedUser, EvalTokenRequest, EvalTokenResponse, UserProfile
+
+
+def verify_eval_api_key(
+    provided_key: str | None,
+    *,
+    settings: Settings | None = None,
+) -> bool:
+    """Authorize privileged eval-token operations using constant-time key comparison.
+
+    Returns:
+      - True if a configured EVAL_TOKEN_API_KEY matches `provided_key`.
+      - False if no EVAL_TOKEN_API_KEY is configured (non-production local/eval mode).
+    Raises:
+      - AuthenticationError if EVAL_TOKEN_API_KEY IS configured and the caller's key is missing/invalid.
+    """
+    cfg = settings or get_settings()
+    if not cfg.eval_token_api_key:
+        if cfg.environment == "production":
+            raise ForbiddenError(
+                "Evaluation token issuance is not configured for production.",
+                code="EVAL_TOKEN_DISABLED",
+            )
+        return False
+
+    if not provided_key or not hmac.compare_digest(provided_key.strip(), cfg.eval_token_api_key):
+        raise AuthenticationError(
+            "Valid X-Eval-Api-Key header is required for evaluation token issuance.",
+            code="EVAL_API_KEY_INVALID",
+        )
+    return True
+
+
+def issue_eval_token(
+    db: Session,
+    request: EvalTokenRequest,
+    *,
+    settings: Settings | None = None,
+    eval_api_key: str | None = None,
+) -> EvalTokenResponse:
+    """Create a scoped evaluation user (never overwriting existing profiles unauthenticated)."""
+    cfg = settings or get_settings()
+    if not cfg.eval_token_enabled:
+        raise ForbiddenError(
+            "Evaluation token issuance is disabled.",
+            code="EVAL_TOKEN_DISABLED",
+        )
+
+    admin_authorized = verify_eval_api_key(eval_api_key, settings=cfg)
+
+    profile = request.resolved_profile()
+    profile_data = profile.model_dump(by_alias=False)
+
+    if request.user_id is not None:
+        external_id = request.user_id.strip()
+        if not external_id:
+            raise ValidationAppError("user_id must not be blank.", code="INVALID_USER_ID")
+    else:
+        external_id = f"eval-{uuid.uuid4()}"
+
+    user = db.scalar(select(User).where(User.external_id == external_id))
+    if user is None:
+        user = User(external_id=external_id, profile_json=profile_data)
+        db.add(user)
+        try:
+            db.commit()
+            db.refresh(user)
+        except IntegrityError as exc:
+            db.rollback()
+            if not admin_authorized:
+                raise ConflictError(
+                    "An account with this user_id already exists. "
+                    "Unauthenticated callers cannot claim or overwrite an existing profile.",
+                    code="USER_ID_ALREADY_EXISTS",
+                ) from exc
+            user = db.scalar(select(User).where(User.external_id == external_id))
+            if user is None:
+                raise
+            user.profile_json = profile_data
+            db.commit()
+            db.refresh(user)
+    else:
+        # F1 fix: NEVER allow unauthenticated callers to claim an existing user_id or overwrite profile.
+        if not admin_authorized:
+            raise ConflictError(
+                "An account with this user_id already exists. "
+                "Unauthenticated callers cannot claim or overwrite an existing profile.",
+                code="USER_ID_ALREADY_EXISTS",
+            )
+        user.profile_json = profile_data
+        db.commit()
+        db.refresh(user)
+
+    token, expires_at = create_access_token(
+        subject=user.id,
+        profile=profile_data,
+        settings=cfg,
+    )
+
+    return EvalTokenResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_at=expires_at,
+        subject=user.id,
+        profile=profile,
+    )
+
+
+def parse_authorization_header(authorization_header: str | None) -> str:
+    """Extract raw bearer token from an Authorization header strictly."""
+    if not authorization_header:
+        raise AuthenticationError("Authorization header is required.", code="TOKEN_MISSING")
+    parts = authorization_header.strip().split()
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
+        raise AuthenticationError(
+            "Authorization header must use the 'Bearer <token>' scheme.",
+            code="INVALID_AUTH_SCHEME",
+        )
+    return parts[1]
+
+
+def authenticate_bearer_token(
+    db: Session,
+    token: str,
+    *,
+    settings: Settings | None = None,
+) -> AuthenticatedUser:
+    """Validate a JWT bearer token and resolve the authoritative database user."""
+    claims = decode_access_token(token, settings=settings)
+    user_id = claims["sub"]
+
+    user = db.get(User, user_id)
+    if user is None:
+        raise AuthenticationError("User associated with token was not found.", code="USER_NOT_FOUND")
+
+    raw_profile = claims.get("profile")
+    if raw_profile is None:
+        raw_profile = user.profile_json or {}
+
+    try:
+        profile = UserProfile.model_validate(raw_profile)
+    except ValidationError as exc:
+        raise AuthenticationError(
+            "Token profile claim is malformed.",
+            code="TOKEN_INVALID_PROFILE",
+        ) from exc
+
+    return AuthenticatedUser(user_id=user.id, subject=user.id, profile=profile)

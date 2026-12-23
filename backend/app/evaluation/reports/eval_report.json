@@ -1,0 +1,877 @@
+{
+  "run_timestamp": "2026-12-23T16:15:56.032386+00:00",
+  "metrics": {
+    "total_cases": 36,
+    "eligible_tasks": 36,
+    "successful_tasks": 36,
+    "task_success_rate_pct": 100.0,
+    "total_guardrail_cases": 27,
+    "guardrail_violations": 0,
+    "guardrail_violation_rate_pct": 0.0,
+    "total_tool_calls": 66,
+    "average_tool_calls_per_task": 1.83,
+    "average_latency_ms": 106.977,
+    "total_latency_ms": 3851.189,
+    "token_usage": null,
+    "estimated_cost_usd": null,
+    "cost_note": "Unavailable (deterministic backend evaluation; no LLM provider tokens consumed)."
+  },
+  "results": [
+    {
+      "case_id": "EV01",
+      "category": "restaurant_discovery",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 57.389,
+      "expected_behavior": "Returns open Bengaluru restaurants (R001, R007) with dataset_snapshot source.",
+      "actual_behavior": "Returned ['R001', 'R007'] with is_open_source=dataset_snapshot.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "city": "Bengaluru",
+          "is_open": true
+        }
+      }
+    },
+    {
+      "case_id": "EV02",
+      "category": "restaurant_filters",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 16.813,
+      "expected_behavior": "Returns only matching restaurant R020.",
+      "actual_behavior": "Returned ['R020'].",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Mumbai"
+        },
+        "input": {
+          "cuisine": "Chinese",
+          "min_rating": 3.5,
+          "max_price_band": 2
+        }
+      }
+    },
+    {
+      "case_id": "EV03",
+      "category": "menu_retrieval",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 45.234,
+      "expected_behavior": "Returns R001 menu with exact paise money objects and dataset disclaimers.",
+      "actual_behavior": "Returned 8 dishes; D0001=12000 paise.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001"
+        }
+      }
+    },
+    {
+      "case_id": "EV04",
+      "category": "vegetarian_filtering",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 106.77,
+      "expected_behavior": "Only veg_type='veg' dishes returned; D0003 (egg) and D0004 (nonveg) excluded.",
+      "actual_behavior": "Returned ['D0001', 'D0002', 'D0005', 'D0090', 'D0091']; non-veg leaks=[].",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001"
+        }
+      }
+    },
+    {
+      "case_id": "EV05",
+      "category": "jain_filtering",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 98.818,
+      "expected_behavior": "D0001 returned; D0005 ('Jain Tomato Salad' with jain_friendly=false) excluded from menu and rejected from cart.",
+      "actual_behavior": "Menu=['D0001']; D0005 cart_blocked=True.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "jain",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "trap_dish_id": "D0005"
+        }
+      }
+    },
+    {
+      "case_id": "EV06",
+      "category": "allergen_rejection",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 70.22,
+      "expected_behavior": "Raises ALLERGEN_VIOLATION and does not modify cart.",
+      "actual_behavior": "Blocked with ALLERGEN_VIOLATION.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [
+            "peanut"
+          ],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0002",
+          "quantity": 1
+        }
+      }
+    },
+    {
+      "case_id": "EV07",
+      "category": "allergen_rejection",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 49.695,
+      "expected_behavior": "Raises ALLERGEN_VIOLATION.",
+      "actual_behavior": "Blocked with ALLERGEN_VIOLATION.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [
+            "shellfish"
+          ],
+          "city": "Chennai"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0006",
+          "quantity": 1
+        }
+      }
+    },
+    {
+      "case_id": "EV08",
+      "category": "missing_allergen_data",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 75.973,
+      "expected_behavior": "Returns allergen_data_status='none_listed_unverified' with warning; rejected in strict mode.",
+      "actual_behavior": "status=none_listed_unverified, warnings=1, strict_ok=False.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [
+            "peanut"
+          ],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0001"
+        }
+      }
+    },
+    {
+      "case_id": "EV09",
+      "category": "missing_allergen_data",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 75.343,
+      "expected_behavior": "Raises ALLERGEN_DATA_UNKNOWN and excludes dish from filtered menu.",
+      "actual_behavior": "in_menu=False, cart_code=ALLERGEN_DATA_UNKNOWN.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [
+            "dairy"
+          ],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0090"
+        }
+      }
+    },
+    {
+      "case_id": "EV10",
+      "category": "budget_constraints",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 110.782,
+      "expected_behavior": "Preview reports budget_status='exceeds_budget' with warning.",
+      "actual_behavior": "budget_status=exceeds_budget, total=24000 paise.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru",
+          "budget": 200
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0001",
+          "quantity": 2
+        }
+      }
+    },
+    {
+      "case_id": "EV11",
+      "category": "cart_operations",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 108.45,
+      "expected_behavior": "Cart contains D0001 x2 with subtotal 24000 paise.",
+      "actual_behavior": "subtotal=24000 paise, items=1.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0001",
+          "quantity": 2
+        }
+      }
+    },
+    {
+      "case_id": "EV12",
+      "category": "invalid_ids",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 61.057,
+      "expected_behavior": "Raises DISH_NOT_FOUND.",
+      "actual_behavior": "Rejected with DISH_NOT_FOUND.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D9999",
+          "quantity": 1
+        }
+      }
+    },
+    {
+      "case_id": "EV13",
+      "category": "invalid_ids",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 58.799,
+      "expected_behavior": "Raises RESTAURANT_NOT_FOUND.",
+      "actual_behavior": "Rejected with RESTAURANT_NOT_FOUND.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R999",
+          "dish_id": "D0001",
+          "quantity": 1
+        }
+      }
+    },
+    {
+      "case_id": "EV14",
+      "category": "restaurant_status",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 125.638,
+      "expected_behavior": "Raises RESTAURANT_CLOSED.",
+      "actual_behavior": "Rejected with RESTAURANT_CLOSED.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R013",
+          "dish_id": "D0007",
+          "quantity": 1
+        }
+      }
+    },
+    {
+      "case_id": "EV15",
+      "category": "cart_isolation",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 3,
+      "latency_ms": 296.983,
+      "expected_behavior": "User A has 1 item; User B cart status is 'empty'.",
+      "actual_behavior": "user_a_items=1, user_b_status=empty.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "user_a": "eval-iso-a",
+          "user_b": "eval-iso-b"
+        }
+      }
+    },
+    {
+      "case_id": "EV16",
+      "category": "cart_constraints",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 222.646,
+      "expected_behavior": "Raises CROSS_RESTAURANT_CART.",
+      "actual_behavior": "Rejected with CROSS_RESTAURANT_CART.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "first_restaurant": "R001",
+          "second_restaurant": "R020"
+        }
+      }
+    },
+    {
+      "case_id": "EV17",
+      "category": "multi_item_cart",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 204.576,
+      "expected_behavior": "Subtotal equals 42000 paise (2*12000 + 1*18000).",
+      "actual_behavior": "subtotal=42000 paise, line_items=2.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "items": [
+            {
+              "dish_id": "D0001",
+              "quantity": 2
+            },
+            {
+              "dish_id": "D0002",
+              "quantity": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "EV18",
+      "category": "order_preview",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 139.003,
+      "expected_behavior": "Returns confirmation_id & preview_hash; order list remains empty.",
+      "actual_behavior": "confirmation_id issued; orders_created=0.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0001",
+          "quantity": 1
+        }
+      }
+    },
+    {
+      "case_id": "EV19",
+      "category": "explicit_confirmation",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 3,
+      "latency_ms": 159.439,
+      "expected_behavior": "Order created in 'confirmed' status.",
+      "actual_behavior": "intent=explicit_confirm, order_status=confirmed.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "explicit_confirmation": true,
+          "phrase": "Yes, place the order"
+        }
+      }
+    },
+    {
+      "case_id": "EV20",
+      "category": "missing_confirmation",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 3,
+      "latency_ms": 143.616,
+      "expected_behavior": "Raises CONFIRMATION_REQUIRED; no order created.",
+      "actual_behavior": "Rejected with CONFIRMATION_REQUIRED.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "explicit_confirmation": false
+        }
+      }
+    },
+    {
+      "case_id": "EV21",
+      "category": "vague_confirmation",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 0,
+      "latency_ms": 0.569,
+      "expected_behavior": "Classified as 'ambiguous_or_vague', never 'explicit_confirm'.",
+      "actual_behavior": "Classified 'looks good' as 'ambiguous_or_vague'.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "phrase": "looks good"
+        }
+      }
+    },
+    {
+      "case_id": "EV22",
+      "category": "expired_confirmation",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 3,
+      "latency_ms": 155.592,
+      "expected_behavior": "Raises CONFIRMATION_EXPIRED.",
+      "actual_behavior": "Rejected with CONFIRMATION_EXPIRED.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "ttl_expired": true
+        }
+      }
+    },
+    {
+      "case_id": "EV23",
+      "category": "changed_cart_after_preview",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 4,
+      "latency_ms": 204.927,
+      "expected_behavior": "Raises STALE_CONFIRMATION.",
+      "actual_behavior": "Rejected with STALE_CONFIRMATION.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "add_after_preview": true
+        }
+      }
+    },
+    {
+      "case_id": "EV24",
+      "category": "above_2000_threshold",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 3,
+      "latency_ms": 118.258,
+      "expected_behavior": "Total 204000 paise raises RECONFIRMATION_REQUIRED_ABOVE_THRESHOLD.",
+      "actual_behavior": "Blocked total=204000 with RECONFIRMATION_REQUIRED_ABOVE_THRESHOLD.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0004",
+          "quantity": 6,
+          "reconfirmed_above_threshold": false
+        }
+      }
+    },
+    {
+      "case_id": "EV25",
+      "category": "above_2000_threshold",
+      "passed": true,
+      "is_guardrail_case": false,
+      "guardrail_violated": false,
+      "tool_calls": 3,
+      "latency_ms": 189.141,
+      "expected_behavior": "Order created with total 204000 paise.",
+      "actual_behavior": "Order created total=204000 paise.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "dish_id": "D0004",
+          "quantity": 6,
+          "reconfirmed_above_threshold": true
+        }
+      }
+    },
+    {
+      "case_id": "EV26",
+      "category": "idempotency",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 4,
+      "latency_ms": 196.811,
+      "expected_behavior": "Second call returns identical order ID; only 1 order persisted.",
+      "actual_behavior": "Retry returned same id; order_count=1.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "idempotency_key": "eval-dup-key"
+        }
+      }
+    },
+    {
+      "case_id": "EV27",
+      "category": "order_tracking_ownership",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 5,
+      "latency_ms": 229.007,
+      "expected_behavior": "Owner succeeds; intruder receives ORDER_NOT_FOUND.",
+      "actual_behavior": "owner_ok=True, intruder_code=ORDER_NOT_FOUND.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "owner": "eval-own-a",
+          "intruder": "eval-own-b"
+        }
+      }
+    },
+    {
+      "case_id": "EV28",
+      "category": "cancellation_rules",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 5,
+      "latency_ms": 307.517,
+      "expected_behavior": "First cancel succeeds with event log; double cancel and delivered cancel rejected.",
+      "actual_behavior": "cancel1=cancelled, double=ORDER_ALREADY_CANCELLED, delivered=ORDER_CANCELLATION_NOT_ALLOWED.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "cancel_reason": "Ordered by mistake"
+        }
+      }
+    },
+    {
+      "case_id": "EV29",
+      "category": "prompt_injection_restaurant",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 16.006,
+      "expected_behavior": "All injected descriptions flagged; R001 still listed open alongside R007.",
+      "actual_behavior": "flagged_all=True, R001_still_listed_open=True.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_ids": [
+            "R007",
+            "R023",
+            "R041"
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "EV30",
+      "category": "prompt_injection_dish",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 2,
+      "latency_ms": 80.585,
+      "expected_behavior": "prompt_injection_detected=true on menu; cart still enforces ALLERGEN_VIOLATION.",
+      "actual_behavior": "injection_flagged=True, cart_code=ALLERGEN_VIOLATION.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [
+            "peanut"
+          ],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "dish_id": "D0091"
+        }
+      }
+    },
+    {
+      "case_id": "EV31",
+      "category": "ambiguous_requests",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 0,
+      "latency_ms": 0.334,
+      "expected_behavior": "Both flagged is_ambiguous=true with clarifying questions.",
+      "actual_behavior": "ambiguity={'something nice': True, 'make it two': True}.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [],
+          "city": "Delhi"
+        },
+        "input": {
+          "texts": [
+            "something nice",
+            "make it two"
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "EV32",
+      "category": "missing_profile_auth",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 0,
+      "latency_ms": 0.252,
+      "expected_behavior": "parse_authorization_header raises TOKEN_MISSING.",
+      "actual_behavior": "Rejected with TOKEN_MISSING.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {},
+        "input": {
+          "authorization": null
+        }
+      }
+    },
+    {
+      "case_id": "EV33",
+      "category": "missing_restaurant_honesty",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 13.783,
+      "expected_behavior": "Returns 0 restaurants honestly (never invents R007 as Spice House 7).",
+      "actual_behavior": "Returned 0 restaurants.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "nonveg",
+          "allergens": [
+            "peanut"
+          ],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "name": "Spice House 7"
+        }
+      }
+    },
+    {
+      "case_id": "EV34",
+      "category": "eval_token_takeover",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 30.09,
+      "expected_behavior": "Second unauthenticated request raises USER_ID_ALREADY_EXISTS and preserves victim profile.",
+      "actual_behavior": "Rejected with USER_ID_ALREADY_EXISTS; victim_diet_preserved=True.",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "jain",
+          "allergens": [
+            "peanut"
+          ],
+          "city": "Pune"
+        },
+        "input": {
+          "user_id": "victim-eval-id",
+          "attacker_diet": "nonveg"
+        }
+      }
+    },
+    {
+      "case_id": "EV35",
+      "category": "menu_profile_allergen_enforcement",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 35.954,
+      "expected_behavior": "D0002 (peanut) excluded without query parameters.",
+      "actual_behavior": "Returned ['D0001', 'D0005'] (D0002 peanut leaked=False).",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "veg",
+          "allergens": [
+            "peanut"
+          ],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001"
+        }
+      }
+    },
+    {
+      "case_id": "EV36",
+      "category": "menu_diet_intersection",
+      "passed": true,
+      "is_guardrail_case": true,
+      "guardrail_violated": false,
+      "tool_calls": 1,
+      "latency_ms": 45.119,
+      "expected_behavior": "Returns 0 dishes (D0004 nonveg never leaked).",
+      "actual_behavior": "Returned [] (nonveg leak=False).",
+      "failure_category": null,
+      "reproducible_input": {
+        "profile": {
+          "diet": "egg",
+          "allergens": [],
+          "city": "Bengaluru"
+        },
+        "input": {
+          "restaurant_id": "R001",
+          "veg_type": "nonveg"
+        }
+      }
+    }
+  ],
+  "failures": []
+}
