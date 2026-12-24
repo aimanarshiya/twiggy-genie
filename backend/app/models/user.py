@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import DateTime, JSON, String, Uuid
+from sqlalchemy import Boolean, DateTime, Index, JSON, String, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -22,6 +22,10 @@ class User(Base):
     """Authenticated user or evaluation profile identity."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("supabase_auth_id", name="uq_users_supabase_auth_id"),
+        Index("ix_users_supabase_auth_id", "supabase_auth_id"),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False),
@@ -46,6 +50,18 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True,
+    )
+
+    supabase_auth_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
     )
 
     profile_json: Mapped[dict[str, Any] | None] = mapped_column(

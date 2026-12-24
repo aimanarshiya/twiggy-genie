@@ -9,10 +9,14 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.core.errors import AuthenticationError
+from app.core.errors import AppError, AuthenticationError
 from app.core.security import decode_access_token
 from app.schemas.auth import AuthenticatedUser
-from app.services.auth_service import authenticate_bearer_token
+from app.services.auth_service import (
+    authenticate_bearer_token,
+    authenticate_supabase_customer_token,
+    uses_supabase_customer_token,
+)
 
 logger = logging.getLogger("twiggy_genie.mcp.auth")
 
@@ -20,7 +24,7 @@ SessionFactoryGetter = Callable[[], sessionmaker[Session]]
 
 
 class TwiggyTokenVerifier(TokenVerifier):
-    """MCP TokenVerifier validating Twiggy Genie signed JWTs and backing User records."""
+    """MCP TokenVerifier validating evaluation or Supabase tokens and backing User records."""
 
     def __init__(
         self,
@@ -33,6 +37,33 @@ class TwiggyTokenVerifier(TokenVerifier):
 
     async def verify_token(self, token: str) -> AccessToken | None:
         settings = self._get_settings()
+        if uses_supabase_customer_token(token, settings=settings):
+            factory = self._get_session_factory()
+            try:
+                with factory() as db:
+                    identity, auth_user = authenticate_supabase_customer_token(
+                        db,
+                        token,
+                        settings=settings,
+                    )
+            except AppError as exc:
+                logger.info("MCP customer bearer token rejected", extra={"code": exc.code})
+                return None
+            return AccessToken(
+                token=token,
+                client_id=auth_user.user_id,
+                scopes=[],
+                expires_at=int(identity.expires_at.timestamp()),
+                resource=identity.audience,
+                subject=auth_user.subject,
+                claims={
+                    "iss": identity.issuer,
+                    "aud": identity.audience,
+                    "role": identity.role,
+                    "profile": auth_user.profile.model_dump(by_alias=False),
+                },
+            )
+
         try:
             claims = decode_access_token(token, settings=settings)
         except AuthenticationError as exc:
@@ -46,7 +77,7 @@ class TwiggyTokenVerifier(TokenVerifier):
         with factory() as db:
             try:
                 auth_user = authenticate_bearer_token(db, token, settings=settings)
-            except AuthenticationError as exc:
+            except AppError as exc:
                 logger.info("MCP user resolution rejected", extra={"code": exc.code})
                 return None
 

@@ -11,6 +11,7 @@ backend/
     core/
       config.py             # Centralized Pydantic Settings (environment-driven)
       security.py           # Argon2 password hashing (pwdlib) + PyJWT HS256 auth
+      supabase_auth.py      # Supabase customer JWT verification using the configured JWKS
       logging.py            # Structured JSON/text logging with sensitive-key redaction
       errors.py             # Uniform AppError JSON responses (no stack traces/secrets)
     database/
@@ -40,7 +41,7 @@ backend/
 ## Key Design Decisions
 
 - **Monetary precision:** Existing `dishes.price` remains integer INR rupees (matching Supabase). All new cart, confirmation, and order tables store integer **paise** (`currency = "INR"`). Zero floating-point arithmetic is used for money.
-- **Database migrations:** Supabase SQL migrations under `supabase/migrations/` are the single source of truth (`20261223142349_remote_schema.sql` + additive `20261223203000_add_commerce_tables.sql`). Never run migrations automatically at app startup.
+- **Database migrations:** Supabase SQL migrations under `supabase/migrations/` are the single source of truth: `20261223142349_remote_schema.sql`, `20261223203000_add_commerce_tables.sql`, then `20261224205200_add_supabase_identity_to_users.sql`. Never run migrations automatically at app startup.
 - **Allergen safety:** Dishes with `allergens: []` are flagged `none_listed_unverified` with a warning (never falsely claimed allergen-free). Missing/malformed allergen records are flagged `unknown` and rejected for users with allergen restrictions.
 - **Confirmation & ₹2,000 policy:** `place_order` requires `explicit_confirmation=true`, a valid unexpired `confirmation_id`, matching SHA-256 `preview_hash` (bound to user, cart version, line items, prices, total, and threshold flag), and `reconfirmed_above_threshold=true` whenever total exceeds ₹2,000.00 (`200000` paise).
 - **Idempotency:** `UNIQUE (user_id, idempotency_key)` prevents duplicate orders on retries and rejects key reuse for a different confirmation.
@@ -78,8 +79,11 @@ See `.env.example` for the full list of placeholders:
 | `JWT_SECRET` | HS256 signing secret (required, >= 32 characters; never commit) |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | Strict JWT claim validation |
 | `JWT_EXPIRY_MINUTES` | Token lifetime (default `60`) |
+| `SUPABASE_CUSTOMER_AUTH_ENABLED` | Enable Supabase customer access tokens for REST and MCP (default `false`) |
+| `SUPABASE_URL` | Trusted Supabase project origin; required when customer auth is enabled |
+| `SUPABASE_AUTH_AUDIENCE` | Customer JWT audience; must be `authenticated` |
 | `EVAL_TOKEN_ENABLED` | Enable/disable `POST /api/eval/token` (default `true`) |
-| `EVAL_TOKEN_API_KEY` | Required `X-Eval-Api-Key` in production when `EVAL_TOKEN_ENABLED=true`; prevents unauthenticated `user_id` overwrite/reuse |
+| `EVAL_TOKEN_API_KEY` | Server-side secret for `X-Eval-Api-Key`; required in staging/production when `EVAL_TOKEN_ENABLED=true`. Never expose it in frontend code. |
 | `CONFIRMATION_TTL_SECONDS` | Short-lived order preview confirmation TTL (default `300`) |
 | `RECONFIRM_THRESHOLD_PAISE` | Reconfirmation threshold (default `200000` = ₹2,000.00) |
 | `STRICT_ALLERGEN_VERIFICATION` | When `true`, empty `[]` allergen lists are also rejected for restricted users |
@@ -97,7 +101,7 @@ See `.env.example` for the full list of placeholders:
 |---|---|---|---|
 | `GET` | `/` | No | Service metadata |
 | `GET` | `/health`, `/api/health` | No | Component health (`api`, `database`, `mcp`) |
-| `POST` | `/api/eval/token` | No | Issue bearer JWT for a validated evaluation profile |
+| `POST` | `/api/eval/token` | No (deployed environments require `X-Eval-Api-Key` when enabled) | Issue bearer JWT for a validated evaluation profile |
 | `GET` | `/api/auth/me` | Bearer | Authenticated identity and profile |
 | `GET` | `/api/restaurants` | No | Search restaurants with filters & pagination |
 | `GET` | `/api/restaurants/{id}` | No | Restaurant details |
@@ -112,7 +116,7 @@ See `.env.example` for the full list of placeholders:
 
 ## Remote MCP Server (`/mcp`)
 
-Built with the official `mcp` Python SDK (`2.4.1`) over **Streamable HTTP** (`stateless_http=True`, `json_response=True`) with per-request JWT bearer authentication.
+Built with the official `mcp` Python SDK (`2.4.1`) over **Streamable HTTP** (`stateless_http=True`, `json_response=True`) with per-request bearer verification. When `SUPABASE_CUSTOMER_AUTH_ENABLED=true`, Supabase customer tokens are mapped to internal users for both REST and MCP; existing HS256 evaluation tokens remain separately validated.
 
 Exposes **exact** 8 tools backed by the shared service layer:
 1. `search_restaurants`
@@ -124,8 +128,8 @@ Exposes **exact** 8 tools backed by the shared service layer:
 7. `track_order`
 8. `cancel_order`
 
-- **Auth hardening (`POST /api/eval/token`):** Unauthenticated callers can only obtain tokens for fresh identities; attempting to reuse an existing `user_id` returns `409 USER_ID_ALREADY_EXISTS` without modifying the stored profile. When `EVAL_TOKEN_API_KEY` is configured (mandatory in production if enabled), callers must supply a matching `X-Eval-Api-Key` header.
-- **Production fail-fast validation:** When `ENVIRONMENT=production`, startup fails if `DATABASE_URL` is missing/SQLite, `JWT_SECRET` is missing/weak/placeholder, `EVAL_TOKEN_ENABLED=true` lacks a strong `EVAL_TOKEN_API_KEY`, MCP URLs are not `https://`, or `MCP_ALLOWED_HOSTS` contains invalid/local/test hosts (`testserver`, `localhost`, `127.0.0.1`, `*`).
+- **Auth hardening (`POST /api/eval/token`):** Local evaluation callers can only obtain tokens for fresh identities; attempting to reuse an existing `user_id` returns `409 USER_ID_ALREADY_EXISTS` without modifying the stored profile. Staging/production requires a matching `X-Eval-Api-Key` when issuance is enabled. Keep `EVAL_TOKEN_API_KEY` server-side; disable evaluation issuance in production if it is not needed.
+- **Production fail-fast validation:** When `ENVIRONMENT=production`, startup fails if `DATABASE_URL` is missing/SQLite, `JWT_SECRET` is missing/weak/placeholder, `EVAL_TOKEN_ENABLED=true` lacks a strong `EVAL_TOKEN_API_KEY`, enabled Supabase customer auth lacks a valid project URL, MCP URLs are not `https://`, or `MCP_ALLOWED_HOSTS` contains invalid/local/test hosts (`testserver`, `localhost`, `127.0.0.1`, `*`). Supabase customer tokens require an asymmetric RS256 or ES256 signing key and reachable project JWKS. Never put `JWT_SECRET`, `EVAL_TOKEN_API_KEY`, Supabase service-role keys, database credentials, or AI provider keys in browser code.
 - **Atomic concurrency guarantees:** `add_to_cart` locks the active cart (`SELECT ... FOR UPDATE`), handles simultaneous cart creation via savepoints, and increments quantities atomically via `ON CONFLICT DO UPDATE ... WHERE quantity <= max_item_quantity`. `cancel_order` uses an atomic conditional `UPDATE ... WHERE status IN ('confirmed', 'preparing')` so only one caller cancels and emits `order_cancelled`.
 
 ## Testing & Evaluation
@@ -150,8 +154,8 @@ Reports are written to:
 
 ## Deployment Checklist
 
-1. Apply `supabase/migrations/20261223203000_add_commerce_tables.sql` to your target Supabase PostgreSQL database after review (preserves all 120 restaurants and 3,000 dishes).
-2. Set production environment variables (`ENVIRONMENT=production`, `DATABASE_URL`, strong `JWT_SECRET`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`, `MCP_ISSUER_URL`, `MCP_RESOURCE_SERVER_URL`).
+1. Review and apply `20261223142349_remote_schema.sql`, `20261223203000_add_commerce_tables.sql`, and `20261224205200_add_supabase_identity_to_users.sql` to the target database in order **before deploying this backend version**. The last migration adds nullable Supabase identity mapping and `is_active`; the code reads `is_active` even for existing evaluation-token authentication. It preserves internal user IDs and cart/order foreign keys.
+2. Set production environment variables (`ENVIRONMENT=production`, `DATABASE_URL`, strong `JWT_SECRET`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`, `MCP_ISSUER_URL`, `MCP_RESOURCE_SERVER_URL`). For customer auth, set `SUPABASE_CUSTOMER_AUTH_ENABLED=true` and `SUPABASE_URL` only after the migration; configure the Supabase project for RS256 or ES256 signing. Keep `EVAL_TOKEN_API_KEY` server-side or set `EVAL_TOKEN_ENABLED=false` when evaluation issuance is unnecessary.
 3. Run behind HTTPS termination (reverse proxy / PaaS TLS) so `/mcp` is publicly reachable over HTTPS.
 4. Probe `/health` for readiness (`200` with `api`, `database`, `mcp` all `healthy`).
 5. Never commit `.env`, `.venv/`, or generated `__pycache__/` files.

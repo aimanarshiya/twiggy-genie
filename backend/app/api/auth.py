@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.database.connection import get_db
 from app.schemas.auth import AuthenticatedUser, EvalTokenRequest, EvalTokenResponse
 from app.services.auth_service import (
@@ -20,7 +21,7 @@ def get_current_user(
 ) -> AuthenticatedUser:
     """FastAPI dependency enforcing valid Bearer JWT authentication."""
     token = parse_authorization_header(authorization)
-    return authenticate_bearer_token(db, token)
+    return authenticate_bearer_token(db, token, settings=get_settings())
 
 
 def get_optional_current_user(
@@ -31,7 +32,7 @@ def get_optional_current_user(
     if not authorization:
         return None
     token = parse_authorization_header(authorization)
-    return authenticate_bearer_token(db, token)
+    return authenticate_bearer_token(db, token, settings=get_settings())
 
 
 @router.post(

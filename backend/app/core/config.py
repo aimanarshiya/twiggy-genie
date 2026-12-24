@@ -193,6 +193,11 @@ class Settings(BaseSettings):
     jwt_audience: str = "twiggy-genie-api"
     jwt_expiry_minutes: int = Field(default=60, ge=1, le=1440)
 
+    # Separate Supabase customer-token verification; opt-in to preserve evaluation deployments.
+    supabase_customer_auth_enabled: bool = False
+    supabase_url: str | None = None
+    supabase_auth_audience: Literal["authenticated"] = "authenticated"
+
     # Evaluation token issuance policy (F1)
     # - In local development/test, unauthenticated callers may request tokens for fresh identities only
     #   (reusing an existing user_id is ALWAYS rejected without the harness API key).
@@ -268,6 +273,7 @@ class Settings(BaseSettings):
         "ai_provider",
         "ai_model",
         "ai_api_key",
+        "supabase_url",
         mode="before",
     )
     @classmethod
@@ -286,9 +292,56 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_deployed_safety(self) -> "Settings":
+        if self.supabase_customer_auth_enabled:
+            self._supabase_project_base_url()
         if self.environment in _DEPLOYED_ENVIRONMENTS:
             self.validate_deployed_config()
         return self
+
+    def _supabase_project_base_url(self) -> str:
+        """Validate the trusted project URL and return its origin without a trailing slash."""
+        if not self.supabase_url:
+            raise ValueError("SUPABASE_URL is required when Supabase customer authentication is enabled.")
+
+        raw_url = self.supabase_url
+        try:
+            parsed = urlparse(raw_url)
+            hostname = parsed.hostname
+            parsed.port
+        except ValueError:
+            raise ValueError("SUPABASE_URL must be a valid project URL.") from None
+
+        if (
+            raw_url != raw_url.strip()
+            or any(character.isspace() for character in raw_url)
+            or parsed.scheme.lower() not in {"http", "https"}
+            or not parsed.netloc
+            or not hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("SUPABASE_URL must be a valid project origin without credentials or URL components.")
+
+        if self.environment in _DEPLOYED_ENVIRONMENTS:
+            if parsed.scheme.lower() != "https":
+                raise ValueError("SUPABASE_URL must use HTTPS in staging and production.")
+            if _host_is_disallowed(hostname):
+                raise ValueError("SUPABASE_URL must not use a local or test hostname in staging and production.")
+
+        return f"{parsed.scheme.lower()}://{parsed.netloc}"
+
+    @property
+    def supabase_auth_issuer(self) -> str:
+        """Return the issuer derived from the configured Supabase project URL."""
+        return f"{self._supabase_project_base_url()}/auth/v1"
+
+    @property
+    def supabase_jwks_url(self) -> str:
+        """Return the trusted project's JWKS URL; never derive it from token claims."""
+        return f"{self.supabase_auth_issuer}/.well-known/jwks.json"
 
     def validate_deployed_config(self) -> None:
         """Fail fast with safe, secret-free error messages for staging and production configs."""

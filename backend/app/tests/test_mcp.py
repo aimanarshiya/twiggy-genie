@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import uuid4
 
 import anyio
 import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric import ec
+from jwt.algorithms import ECAlgorithm
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
+from app.core.supabase_auth import SupabaseCustomerTokenVerifier
 from app.main import create_app
+from app.mcp.auth import TwiggyTokenVerifier
+from app.models.user import User
 from app.mcp.tools import REQUIRED_TOOL_NAMES
 from app.tests.conftest import _seed_sample_catalog
 
@@ -117,6 +125,21 @@ def test_mcp_auth_and_health(db_engine):
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                 )
                 assert r_no_auth.status_code == 401
+                resource_metadata_url = (
+                    "http://localhost:8000/.well-known/oauth-protected-resource/mcp"
+                )
+                assert resource_metadata_url in r_no_auth.headers["www-authenticate"]
+
+                metadata = await client.get(
+                    "/.well-known/oauth-protected-resource/mcp",
+                    headers={"Host": "localhost:8000"},
+                )
+                assert metadata.status_code == 200
+                metadata_body = metadata.json()
+                settings = get_settings()
+                assert metadata_body["resource"] == settings.mcp_resource_server_url
+                assert metadata_body["authorization_servers"] == [settings.mcp_issuer_url]
+                assert metadata_body["bearer_methods_supported"] == ["header"]
 
                 # 3. Invalid token -> 401
                 r_bad_auth = await client.post(
@@ -144,6 +167,194 @@ def test_mcp_auth_and_health(db_engine):
                 assert r_exp.status_code == 401
 
     anyio.run(scenario)
+
+
+def test_mcp_verifies_supabase_customer_identity(db_engine, monkeypatch):
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        jwt_secret="mcp-test-secret-key-at-least-32-bytes",
+        supabase_customer_auth_enabled=True,
+        supabase_url="https://twiggy-test.supabase.co",
+    )
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(ECAlgorithm.to_jwk(private_key.public_key()))
+    jwk.update({"kid": "mcp-customer-key", "use": "sig", "alg": "ES256"})
+    subject = uuid4()
+    now = int(datetime.now(timezone.utc).timestamp())
+    token = jwt.encode(
+        {
+            "iss": settings.supabase_auth_issuer,
+            "aud": "authenticated",
+            "sub": str(subject),
+            "role": "authenticated",
+            "is_anonymous": False,
+            "iat": now,
+            "nbf": now,
+            "exp": now + 300,
+            "email": "mcp-customer@example.test",
+        },
+        private_key,
+        algorithm="ES256",
+        headers={"kid": "mcp-customer-key"},
+    )
+    customer_verifier = SupabaseCustomerTokenVerifier(settings)
+    customer_verifier._jwks_client.fetch_data = lambda: {"keys": [jwk]}
+    monkeypatch.setattr(
+        "app.services.auth_service.get_supabase_customer_token_verifier",
+        lambda _settings: customer_verifier,
+    )
+    session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    token_verifier = TwiggyTokenVerifier(
+        lambda: session_factory,
+        settings_getter=lambda: settings,
+    )
+
+    access_token = anyio.run(token_verifier.verify_token, token)
+
+    assert access_token is not None
+    assert access_token.subject != str(subject)
+    assert access_token.client_id == access_token.subject
+    assert access_token.resource == "authenticated"
+
+    with session_factory() as db:
+        user = db.query(User).filter_by(supabase_auth_id=subject).one()
+        user.is_active = False
+        db.commit()
+
+    assert anyio.run(token_verifier.verify_token, token) is None
+
+
+def test_mcp_customer_identity_isolates_cart_and_orders(db_engine, monkeypatch):
+    import os
+
+    monkeypatch.setenv("SUPABASE_CUSTOMER_AUTH_ENABLED", "true")
+    monkeypatch.setenv("SUPABASE_URL", f"https://twiggy-{uuid4().hex}.supabase.co")
+    get_settings.cache_clear()
+    app, session_factory = _make_mcp_app(db_engine)
+    settings = get_settings()
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(ECAlgorithm.to_jwk(private_key.public_key()))
+    jwk.update({"kid": "mcp-customer-key", "use": "sig", "alg": "ES256"})
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda _client: {"keys": [jwk]})
+
+    def customer_token(subject, email):
+        now = int(datetime.now(timezone.utc).timestamp())
+        return jwt.encode(
+            {
+                "iss": settings.supabase_auth_issuer,
+                "aud": "authenticated",
+                "sub": str(subject),
+                "role": "authenticated",
+                "is_anonymous": False,
+                "iat": now,
+                "nbf": now,
+                "exp": now + 300,
+                "email": email,
+            },
+            private_key,
+            algorithm="ES256",
+            headers={"kid": "mcp-customer-key"},
+        )
+
+    subject_a, subject_b = uuid4(), uuid4()
+    token_a = customer_token(subject_a, "customer-a@example.test")
+    token_b = customer_token(subject_b, "customer-b@example.test")
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
+                for token in (token_a, token_b):
+                    response, _ = await _rpc(
+                        client,
+                        token,
+                        "initialize",
+                        {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "customer-test", "version": "1.0.0"},
+                        },
+                    )
+                    assert response.status_code == 200, response.text
+
+                _, add_body = await _rpc(
+                    client,
+                    token_a,
+                    "tools/call",
+                    {
+                        "name": "add_to_cart",
+                        "arguments": {"restaurant_id": "R001", "dish_id": "D0001", "quantity": 1},
+                    },
+                )
+                is_error, _ = _tool_result_json(add_body)
+                assert not is_error
+
+                _, cart_body_a = await _rpc(
+                    client, token_a, "tools/call", {"name": "view_cart", "arguments": {}}
+                )
+                _, cart_body_b = await _rpc(
+                    client, token_b, "tools/call", {"name": "view_cart", "arguments": {}}
+                )
+                _, cart_a = _tool_result_json(cart_body_a)
+                _, cart_b = _tool_result_json(cart_body_b)
+                assert len(cart_a["items"]) == 1
+                assert cart_b["status"] == "empty"
+
+                _, preview_body = await _rpc(
+                    client, token_a, "tools/call", {"name": "preview_order", "arguments": {}}
+                )
+                is_error, preview = _tool_result_json(preview_body)
+                assert not is_error
+                _, place_body = await _rpc(
+                    client,
+                    token_a,
+                    "tools/call",
+                    {
+                        "name": "place_order",
+                        "arguments": {
+                            "confirmation_id": preview["confirmation_id"],
+                            "preview_hash": preview["preview_hash"],
+                            "explicit_confirmation": True,
+                            "idempotency_key": "customer-mcp-isolation",
+                        },
+                    },
+                )
+                is_error, order = _tool_result_json(place_body)
+                assert not is_error
+
+                _, track_body = await _rpc(
+                    client,
+                    token_b,
+                    "tools/call",
+                    {"name": "track_order", "arguments": {"order_id": order["id"]}},
+                )
+                is_error, error = _tool_result_json(track_body)
+                assert is_error and "ORDER_NOT_FOUND" in str(error)
+
+    try:
+        anyio.run(scenario)
+        with session_factory() as db:
+            user_a = db.scalar(select(User).where(User.supabase_auth_id == subject_a))
+            user_b = db.scalar(select(User).where(User.supabase_auth_id == subject_b))
+            assert user_a is not None and user_b is not None
+            assert user_a.id != user_b.id
+            assert user_a.id != str(subject_a)
+            assert user_b.id != str(subject_b)
+    finally:
+        get_settings.cache_clear()
+
+
+def test_mcp_rejects_disabled_evaluation_user(db_engine):
+    session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    with session_factory() as db:
+        user = User(external_id="disabled-eval-user", is_active=False)
+        db.add(user)
+        db.commit()
+        token, _ = create_access_token(user.id)
+
+    token_verifier = TwiggyTokenVerifier(lambda: session_factory)
+    assert anyio.run(token_verifier.verify_token, token) is None
 
 
 def test_mcp_initialize_discovery_and_end_to_end_tools(db_engine):

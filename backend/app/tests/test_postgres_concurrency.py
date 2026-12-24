@@ -1,21 +1,27 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import threading
 import uuid
+from datetime import datetime, timezone
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from jwt.algorithms import ECAlgorithm
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import ConflictError, ValidationAppError
+from app.core.supabase_auth import SupabaseCustomerTokenVerifier
 from app.database.base import Base
-from app.models import Cart, CartItem, Dish, Order, OrderEvent, Restaurant
+from app.models import Cart, CartItem, Dish, Order, OrderEvent, Restaurant, User
 from app.schemas.auth import EvalTokenRequest
 from app.schemas.order import PlaceOrderRequest
-from app.services import auth_service, cart_service, order_service, order_tracking_service
+from app.services import auth_service, cart_service, order_service, order_tracking_service, supabase_user_service
 
 TEST_POSTGRES_URL = os.getenv("TEST_POSTGRES_URL")
 
@@ -88,6 +94,59 @@ def _new_user(factory, prefix: str, diet: str = "veg"):
     with factory() as s:
         tok = auth_service.issue_eval_token(s, EvalTokenRequest(user_id=f"{prefix}-{uuid.uuid4()}", diet=diet))
         return auth_service.authenticate_bearer_token(s, tok.access_token)
+
+
+def test_pg_concurrent_supabase_first_login_creates_one_internal_user(pg_session_factory, monkeypatch):
+    subject = uuid.uuid4()
+    settings = get_settings().model_copy(
+        update={
+            "supabase_customer_auth_enabled": True,
+            "supabase_url": "https://twiggy-test.supabase.co",
+        }
+    )
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(ECAlgorithm.to_jwk(private_key.public_key()))
+    jwk.update({"kid": "pg-concurrent-customer", "use": "sig", "alg": "ES256"})
+    now = int(datetime.now(timezone.utc).timestamp())
+    token = jwt.encode(
+        {
+            "iss": settings.supabase_auth_issuer,
+            "aud": "authenticated",
+            "sub": str(subject),
+            "role": "authenticated",
+            "is_anonymous": False,
+            "iat": now,
+            "nbf": now,
+            "exp": now + 300,
+            "email": f"{subject}@example.test",
+        },
+        private_key,
+        algorithm="ES256",
+        headers={"kid": "pg-concurrent-customer"},
+    )
+    verifier = SupabaseCustomerTokenVerifier(settings)
+    monkeypatch.setattr(verifier._jwks_client, "fetch_data", lambda: {"keys": [jwk]})
+    identity = verifier.verify(token)
+    n_threads = 8
+    barrier = threading.Barrier(n_threads)
+
+    def worker(_: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as session:
+            return supabase_user_service.resolve_supabase_user(session, identity).id
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as executor:
+        internal_ids = list(executor.map(worker, range(n_threads)))
+
+    assert len(set(internal_ids)) == 1
+    assert internal_ids[0] != str(subject)
+    with pg_session_factory() as session:
+        matches = session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(User.supabase_auth_id == subject)
+        )
+    assert matches == 1
 
 
 def test_pg_concurrent_add_to_cart_new_user_no_lost_updates(pg_session_factory):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import uuid
 
+import jwt
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -11,8 +12,15 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError, ConflictError, ForbiddenError, ValidationAppError
 from app.core.security import create_access_token, decode_access_token
+from app.core.supabase_auth import (
+    SUPABASE_CUSTOMER_ALGORITHMS,
+    SupabaseCustomerIdentity,
+    SupabaseTokenVerificationError,
+    get_supabase_customer_token_verifier,
+)
 from app.models.user import User
 from app.schemas.auth import AuthenticatedUser, EvalTokenRequest, EvalTokenResponse, UserProfile
+from app.services.supabase_user_service import resolve_supabase_user
 
 
 def verify_eval_api_key(
@@ -142,13 +150,24 @@ def authenticate_bearer_token(
     *,
     settings: Settings | None = None,
 ) -> AuthenticatedUser:
-    """Validate a JWT bearer token and resolve the authoritative database user."""
-    claims = decode_access_token(token, settings=settings)
+    """Validate an evaluation or Supabase bearer token and resolve its internal user."""
+    cfg = settings or get_settings()
+    if uses_supabase_customer_token(token, settings=cfg):
+        _, authenticated_user = authenticate_supabase_customer_token(
+            db,
+            token,
+            settings=cfg,
+        )
+        return authenticated_user
+
+    claims = decode_access_token(token, settings=cfg)
     user_id = claims["sub"]
 
     user = db.get(User, user_id)
     if user is None:
         raise AuthenticationError("User associated with token was not found.", code="USER_NOT_FOUND")
+    if not user.is_active:
+        raise ForbiddenError("This account is not available.", code="ACCOUNT_UNAVAILABLE")
 
     raw_profile = claims.get("profile")
     if raw_profile is None:
@@ -163,3 +182,39 @@ def authenticate_bearer_token(
         ) from exc
 
     return AuthenticatedUser(user_id=user.id, subject=user.id, profile=profile)
+
+
+def uses_supabase_customer_token(token: str, *, settings: Settings | None = None) -> bool:
+    """Select the customer verifier using only the token's untrusted algorithm header."""
+    cfg = settings or get_settings()
+    if not cfg.supabase_customer_auth_enabled:
+        return False
+    try:
+        header = jwt.get_unverified_header(token)
+    except (jwt.PyJWTError, TypeError):
+        return False
+    return header.get("alg") in SUPABASE_CUSTOMER_ALGORITHMS
+
+
+def authenticate_supabase_customer_token(
+    db: Session,
+    token: str,
+    *,
+    settings: Settings | None = None,
+) -> tuple[SupabaseCustomerIdentity, AuthenticatedUser]:
+    """Verify a Supabase token, resolve its internal user, and enforce account status."""
+    cfg = settings or get_settings()
+    try:
+        identity = get_supabase_customer_token_verifier(cfg).verify(token)
+    except SupabaseTokenVerificationError as exc:
+        raise AuthenticationError("Invalid bearer token.", code="TOKEN_INVALID") from exc
+
+    user = resolve_supabase_user(db, identity)
+    try:
+        profile = UserProfile.model_validate(user.profile_json or {})
+    except ValidationError as exc:
+        raise AuthenticationError(
+            "User profile is malformed.",
+            code="USER_INVALID_PROFILE",
+        ) from exc
+    return identity, AuthenticatedUser(user_id=user.id, subject=user.id, profile=profile)
