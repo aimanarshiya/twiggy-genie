@@ -13,7 +13,12 @@ logger = logging.getLogger("twiggy_genie.database")
 
 
 def create_engine_for_url(database_url: str, settings: Settings | None = None) -> Engine:
-    """Create a SQLAlchemy engine with appropriate pooling settings for the dialect."""
+    """Create a SQLAlchemy engine for Direct or Supabase Session Pooler (port 5432).
+
+    Transaction Pooler (port 6543 / PgBouncer) is intentionally NOT configured here
+    because psycopg v3 server-side prepared statements require explicit tuning.
+    Never log `database_url` or credentials.
+    """
     cfg = settings or get_settings()
     if database_url.startswith("sqlite"):
         return create_engine(
@@ -29,7 +34,7 @@ def create_engine_for_url(database_url: str, settings: Settings | None = None) -
 
 
 _settings = get_settings()
-DATABASE_URL: str | None = _settings.database_url
+DATABASE_URL: str | None = _settings.require_database_url() if _settings.database_url else None
 
 engine: Engine | None = (
     create_engine_for_url(DATABASE_URL, _settings) if DATABASE_URL else None

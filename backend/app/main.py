@@ -26,8 +26,8 @@ def create_app(
     session_factory_getter: Callable[[], sessionmaker[Session]] | None = None,
 ) -> FastAPI:
     settings = get_settings()
-    if settings.environment == "production":
-        settings.validate_production_config()
+    if settings.environment in ("production", "staging"):
+        settings.validate_deployed_config()
     configure_logging(level=settings.log_level, log_format=settings.log_format)
 
     resolved_session_factory_getter = session_factory_getter or get_session_factory

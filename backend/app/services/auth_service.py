@@ -3,7 +3,7 @@ from __future__ import annotations
 import hmac
 import uuid
 
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -29,7 +29,10 @@ def verify_eval_api_key(
       - AuthenticationError if EVAL_TOKEN_API_KEY IS configured and the caller's key is missing/invalid.
     """
     cfg = settings or get_settings()
-    if not cfg.eval_token_api_key:
+    configured_key = cfg.eval_token_api_key
+    if isinstance(configured_key, SecretStr):
+        configured_key = configured_key.get_secret_value()
+    if not configured_key:
         if cfg.environment == "production":
             raise ForbiddenError(
                 "Evaluation token issuance is not configured for production.",
@@ -37,7 +40,7 @@ def verify_eval_api_key(
             )
         return False
 
-    if not provided_key or not hmac.compare_digest(provided_key.strip(), cfg.eval_token_api_key):
+    if not provided_key or not hmac.compare_digest(provided_key.strip(), configured_key):
         raise AuthenticationError(
             "Valid X-Eval-Api-Key header is required for evaluation token issuance.",
             code="EVAL_API_KEY_INVALID",
