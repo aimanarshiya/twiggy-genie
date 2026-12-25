@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -238,6 +238,200 @@ def add_to_cart(
     return view_cart(db, user)
 
 
+def update_cart_item(
+    db: Session,
+    user: AuthenticatedUser,
+    *,
+    dish_id: str,
+    quantity: int,
+) -> CartViewResponse:
+    """Update quantity for an existing dish in the authenticated user's active cart."""
+    settings = get_settings()
+    if (
+        isinstance(quantity, bool)
+        or not isinstance(quantity, int)
+        or quantity < 1
+        or quantity > settings.max_item_quantity
+    ):
+        raise ValidationAppError(
+            f"quantity must be between 1 and {settings.max_item_quantity}.",
+            code="INVALID_QUANTITY",
+        )
+
+    cleaned_dish_id = dish_id.strip()
+    if not cleaned_dish_id:
+        raise ValidationAppError("dish_id must not be empty.", code="INVALID_DISH_ID")
+
+    now = datetime.now(timezone.utc)
+    try:
+        cart = get_active_cart(db, user.user_id, for_update=True)
+        if cart is None:
+            raise NotFoundError(
+                f"Cart item '{cleaned_dish_id}' was not found in your cart.",
+                code="CART_ITEM_NOT_FOUND",
+                details={"dish_id": cleaned_dish_id},
+            )
+
+        item = db.scalar(
+            select(CartItem)
+            .where(CartItem.cart_id == cart.id, CartItem.dish_id == cleaned_dish_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if item is None:
+            raise NotFoundError(
+                f"Cart item '{cleaned_dish_id}' was not found in your cart.",
+                code="CART_ITEM_NOT_FOUND",
+                details={"dish_id": cleaned_dish_id},
+            )
+
+        dish = db.get(Dish, item.dish_id)
+        if dish is None:
+            raise ConflictError(
+                f"Dish '{item.dish_id}' is no longer available in the catalog.",
+                code="DISH_UNAVAILABLE",
+                details={"dish_id": item.dish_id},
+            )
+
+        if cart.restaurant_id is not None and dish.restaurant_id != cart.restaurant_id:
+            raise ConflictError(
+                (
+                    f"Dish '{dish.id}' does not belong to the active cart's restaurant "
+                    f"'{cart.restaurant_id}'."
+                ),
+                code="CROSS_RESTAURANT_CART",
+                details={
+                    "current_restaurant_id": cart.restaurant_id,
+                    "dish_restaurant_id": dish.restaurant_id,
+                },
+            )
+
+        restaurant = get_restaurant_by_id(db, dish.restaurant_id)
+        if not restaurant.is_open:
+            raise ConflictError(
+                f"Restaurant '{restaurant.id}' is marked closed in the dataset and cannot accept orders.",
+                code="RESTAURANT_CLOSED",
+                details={"restaurant_id": restaurant.id, "is_open_source": "dataset_snapshot"},
+            )
+
+        enforce_dish_for_profile(dish, user.profile)
+
+        item.quantity = quantity
+        item.unit_price_snapshot_paise = int(dish.price) * 100
+        item.updated_at = now
+
+        version_result = db.execute(
+            update(Cart)
+            .where(Cart.id == cart.id, Cart.status == "active")
+            .values(version=Cart.version + 1, updated_at=now)
+        )
+        if version_result.rowcount != 1:
+            raise ConflictError(
+                "Cart is no longer active; please retry.",
+                code="CART_CONFLICT",
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return view_cart(db, user)
+
+
+def remove_cart_item(
+    db: Session,
+    user: AuthenticatedUser,
+    *,
+    dish_id: str,
+) -> CartViewResponse:
+    """Remove a dish from the authenticated user's active cart atomically."""
+    cleaned_dish_id = dish_id.strip()
+    if not cleaned_dish_id:
+        raise ValidationAppError("dish_id must not be empty.", code="INVALID_DISH_ID")
+
+    now = datetime.now(timezone.utc)
+    try:
+        cart = get_active_cart(db, user.user_id, for_update=True)
+        if cart is None:
+            raise NotFoundError(
+                f"Cart item '{cleaned_dish_id}' was not found in your cart.",
+                code="CART_ITEM_NOT_FOUND",
+                details={"dish_id": cleaned_dish_id},
+            )
+
+        del_result = db.execute(
+            delete(CartItem).where(
+                CartItem.cart_id == cart.id,
+                CartItem.dish_id == cleaned_dish_id,
+            )
+        )
+        if del_result.rowcount == 0:
+            raise NotFoundError(
+                f"Cart item '{cleaned_dish_id}' was not found in your cart.",
+                code="CART_ITEM_NOT_FOUND",
+                details={"dish_id": cleaned_dish_id},
+            )
+
+        remaining_count = db.scalar(
+            select(func.count()).select_from(CartItem).where(CartItem.cart_id == cart.id)
+        )
+        update_values: dict[str, object] = {
+            "version": Cart.version + 1,
+            "updated_at": now,
+        }
+        if (remaining_count or 0) == 0:
+            update_values["restaurant_id"] = None
+
+        version_result = db.execute(
+            update(Cart)
+            .where(Cart.id == cart.id, Cart.status == "active")
+            .values(**update_values)
+        )
+        if version_result.rowcount != 1:
+            raise ConflictError(
+                "Cart is no longer active; please retry.",
+                code="CART_CONFLICT",
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return view_cart(db, user)
+
+
+def clear_cart(db: Session, user: AuthenticatedUser) -> CartViewResponse:
+    """Clear all items from the authenticated user's active cart idempotently."""
+    now = datetime.now(timezone.utc)
+    try:
+        cart = get_active_cart(db, user.user_id, for_update=True)
+        if cart is None:
+            return view_cart(db, user)
+
+        del_result = db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+        if del_result.rowcount > 0 or cart.restaurant_id is not None:
+            version_result = db.execute(
+                update(Cart)
+                .where(Cart.id == cart.id, Cart.status == "active")
+                .values(
+                    restaurant_id=None,
+                    version=Cart.version + 1,
+                    updated_at=now,
+                )
+            )
+            if version_result.rowcount != 1:
+                raise ConflictError(
+                    "Cart is no longer active; please retry.",
+                    code="CART_CONFLICT",
+                )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return view_cart(db, user)
+
+
 def view_cart(db: Session, user: AuthenticatedUser) -> CartViewResponse:
     """Return the authenticated user's cart with server-calculated totals and warnings."""
     cart = get_active_cart(db, user.user_id)
@@ -250,10 +444,24 @@ def view_cart(db: Session, user: AuthenticatedUser) -> CartViewResponse:
             warnings=[],
         )
 
-    restaurant = db.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
     rows = db.scalars(
         select(CartItem).where(CartItem.cart_id == cart.id).order_by(CartItem.created_at.asc(), CartItem.id.asc())
     ).all()
+    if not rows:
+        return CartViewResponse(
+            cart_id=cart.id,
+            status="empty",
+            version=cart.version,
+            restaurant_id=None,
+            restaurant_name=None,
+            restaurant_is_open=None,
+            items=[],
+            subtotal=MoneyAmount.from_paise(0),
+            warnings=[],
+            updated_at=cart.updated_at,
+        )
+
+    restaurant = db.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
 
     items_out: list[CartItemOut] = []
     warnings: list[str] = []

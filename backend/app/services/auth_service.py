@@ -19,7 +19,13 @@ from app.core.supabase_auth import (
     get_supabase_customer_token_verifier,
 )
 from app.models.user import User
-from app.schemas.auth import AuthenticatedUser, EvalTokenRequest, EvalTokenResponse, UserProfile
+from app.schemas.auth import (
+    AuthenticatedUser,
+    EvalTokenRequest,
+    EvalTokenResponse,
+    ProfileUpdateRequest,
+    UserProfile,
+)
 from app.services.supabase_user_service import resolve_supabase_user
 
 
@@ -218,3 +224,55 @@ def authenticate_supabase_customer_token(
             code="USER_INVALID_PROFILE",
         ) from exc
     return identity, AuthenticatedUser(user_id=user.id, subject=user.id, profile=profile)
+
+
+def update_user_profile(
+    db: Session,
+    current_user: AuthenticatedUser,
+    payload: ProfileUpdateRequest,
+) -> AuthenticatedUser:
+    """Partially update the authenticated user's persisted preference profile."""
+    stmt = (
+        select(User)
+        .where(User.id == current_user.user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    user = db.scalar(stmt)
+    if user is None:
+        raise AuthenticationError("User associated with token was not found.", code="USER_NOT_FOUND")
+    if not user.is_active:
+        raise ForbiddenError("This account is not available.", code="ACCOUNT_UNAVAILABLE")
+
+    try:
+        existing_profile = UserProfile.model_validate(user.profile_json or {})
+    except ValidationError as exc:
+        raise AuthenticationError(
+            "User profile is malformed.",
+            code="USER_INVALID_PROFILE",
+        ) from exc
+
+    merged = existing_profile.model_dump(by_alias=False)
+    updates = payload.model_dump(exclude_unset=True, by_alias=False)
+    if "allergens" in updates and updates["allergens"] is None:
+        raise ValidationAppError("allergens must be a list of strings, not null.", code="INVALID_ALLERGENS")
+    merged.update(updates)
+
+    try:
+        validated_profile = UserProfile.model_validate(merged)
+    except ValidationError as exc:
+        raise ValidationAppError(
+            "Updated profile values are invalid.",
+            code="INVALID_PROFILE_UPDATE",
+        ) from exc
+
+    # Assign a new dict so SQLAlchemy reliably marks the JSON column dirty.
+    user.profile_json = validated_profile.model_dump(mode="json", by_alias=False)
+    try:
+        db.commit()
+        db.refresh(user)
+    except Exception:
+        db.rollback()
+        raise
+
+    return AuthenticatedUser(user_id=user.id, subject=user.id, profile=validated_profile)

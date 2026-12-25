@@ -61,6 +61,58 @@ class UserProfile(BaseModel):
         return cleaned or None
 
 
+class ProfileUpdateRequest(BaseModel):
+    """Partial preference-profile update payload for PATCH /api/auth/me.
+
+    Omitted fields remain unchanged. Explicit null clears optional nullable fields
+    (diet, city, budget). Explicit null is rejected for allergens.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    diet: Literal["veg", "jain", "egg", "nonveg"] | None = Field(
+        default=None,
+        description="Dietary preference: veg, jain, egg, or nonveg. Null clears preference.",
+    )
+    allergens: list[str] | None = Field(
+        default=None,
+        max_length=20,
+        description="Allergens the user must avoid (normalized lowercase). Must be a list, not null.",
+    )
+    city: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Preferred city. Null clears preference.",
+    )
+    budget_inr: int | None = Field(
+        default=None,
+        gt=0,
+        le=100_000,
+        alias="budget",
+        description="Optional budget ceiling in integer INR rupees. Null clears preference.",
+    )
+
+    @field_validator("allergens", mode="before")
+    @classmethod
+    def _reject_null_allergens(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("allergens must be a list of strings, not null.")
+        return value
+
+    @field_validator("allergens")
+    @classmethod
+    def _normalize_allergens(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        return UserProfile._normalize_allergens(values)
+
+    @field_validator("city")
+    @classmethod
+    def _strip_city(cls, value: str | None) -> str | None:
+        return UserProfile._strip_city(value)
+
+
 class EvalTokenRequest(BaseModel):
     """Request payload for POST /api/eval/token."""
 

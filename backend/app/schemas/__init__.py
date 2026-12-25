@@ -1,5 +1,11 @@
-from app.schemas.auth import AuthenticatedUser, EvalTokenRequest, EvalTokenResponse, UserProfile
-from app.schemas.cart import AddToCartRequest, CartItemOut, CartViewResponse
+from app.schemas.auth import (
+    AuthenticatedUser,
+    EvalTokenRequest,
+    EvalTokenResponse,
+    ProfileUpdateRequest,
+    UserProfile,
+)
+from app.schemas.cart import AddToCartRequest, CartItemOut, CartViewResponse, UpdateCartItemRequest
 from app.schemas.common import (
     ComponentHealth,
     ErrorDetail,
@@ -48,8 +54,10 @@ __all__ = [
     "OrderPreviewResponse",
     "PaginationMeta",
     "PlaceOrderRequest",
+    "ProfileUpdateRequest",
     "RestaurantOut",
     "RestaurantSearchResponse",
+    "UpdateCartItemRequest",
     "UserProfile",
     "paise_to_rupees_str",
 ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.schemas.common import MoneyAmount
 from app.schemas.dish import AllergenDataStatus
@@ -15,6 +15,12 @@ class AddToCartRequest(BaseModel):
     restaurant_id: str = Field(..., min_length=1, max_length=10)
     dish_id: str = Field(..., min_length=1, max_length=10)
     quantity: int = Field(default=1, ge=1, le=50)
+
+
+class UpdateCartItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quantity: StrictInt = Field(..., ge=1, le=50)
 
 
 class CartItemOut(BaseModel):
