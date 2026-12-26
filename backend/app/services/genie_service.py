@@ -271,6 +271,8 @@ def _build_safe_diagnostic_details(
     round_index: int,
     elapsed_ms: float,
     tools_executed: int,
+    tools_called: list[str] | None = None,
+    round_latencies_ms: list[float] | None = None,
     provider_status_code: int | None = None,
     timeout_kind: str | None = None,
 ) -> dict[str, Any]:
@@ -280,6 +282,10 @@ def _build_safe_diagnostic_details(
         "elapsed_ms": elapsed_ms,
         "tools_executed": tools_executed,
     }
+    if tools_called:
+        details["tools_called"] = list(tools_called)
+    if round_latencies_ms:
+        details["round_latencies_ms"] = list(round_latencies_ms)
     if provider_status_code is not None:
         details["provider_status_code"] = provider_status_code
     if timeout_kind:
@@ -307,6 +313,8 @@ def _call_interactions(
     request_id: str | None = None,
     round_index: int = 0,
     tools_executed: int = 0,
+    tools_called: list[str] | None = None,
+    round_latencies_ms: list[float] | None = None,
 ) -> Any:
     phase = "before_tools" if tools_executed == 0 else "after_tools"
     if remaining_timeout <= 0:
@@ -314,6 +322,8 @@ def _call_interactions(
             round_index=round_index,
             elapsed_ms=0.0,
             tools_executed=tools_executed,
+            tools_called=tools_called,
+            round_latencies_ms=round_latencies_ms,
             timeout_kind="DeadlineExhausted",
         )
         logger.warning(
@@ -325,6 +335,8 @@ def _call_interactions(
                 "phase": phase,
                 "remaining_timeout_s": round(remaining_timeout, 2),
                 "tools_executed": tools_executed,
+                "tools_called": list(tools_called or []),
+                "round_latencies_ms": list(round_latencies_ms or []),
             },
         )
         raise GatewayTimeoutError(
@@ -363,6 +375,8 @@ def _call_interactions(
             round_index=round_index,
             elapsed_ms=elapsed_ms,
             tools_executed=tools_executed,
+            tools_called=tools_called,
+            round_latencies_ms=round_latencies_ms,
             provider_status_code=status_code,
             timeout_kind=timeout_kind,
         )
@@ -377,6 +391,8 @@ def _call_interactions(
                     "elapsed_ms": elapsed_ms,
                     "remaining_timeout_s": round(remaining_timeout, 2),
                     "tools_executed": tools_executed,
+                    "tools_called": list(tools_called or []),
+                    "round_latencies_ms": list(round_latencies_ms or []),
                     "provider_status_code": status_code,
                     "timeout_kind": timeout_kind,
                     "error_type": type(exc).__name__,
@@ -398,6 +414,8 @@ def _call_interactions(
                 "elapsed_ms": elapsed_ms,
                 "remaining_timeout_s": round(remaining_timeout, 2),
                 "tools_executed": tools_executed,
+                "tools_called": list(tools_called or []),
+                "round_latencies_ms": list(round_latencies_ms or []),
                 "provider_status_code": status_code,
                 "error_type": type(exc).__name__,
             },
@@ -422,6 +440,8 @@ def _call_interactions(
                 round_index=round_index,
                 elapsed_ms=elapsed_ms,
                 tools_executed=tools_executed,
+                tools_called=tools_called,
+                round_latencies_ms=round_latencies_ms,
                 timeout_kind=timeout_kind,
             )
             logger.warning(
@@ -434,6 +454,8 @@ def _call_interactions(
                     "elapsed_ms": elapsed_ms,
                     "remaining_timeout_s": round(remaining_timeout, 2),
                     "tools_executed": tools_executed,
+                    "tools_called": list(tools_called or []),
+                    "round_latencies_ms": list(round_latencies_ms or []),
                     "timeout_kind": timeout_kind,
                     "error_type": type(exc).__name__,
                 },
@@ -447,6 +469,8 @@ def _call_interactions(
             round_index=round_index,
             elapsed_ms=elapsed_ms,
             tools_executed=tools_executed,
+            tools_called=tools_called,
+            round_latencies_ms=round_latencies_ms,
         )
         logger.warning(
             "Unexpected upstream failure during Genie turn",
@@ -458,6 +482,8 @@ def _call_interactions(
                 "elapsed_ms": elapsed_ms,
                 "remaining_timeout_s": round(remaining_timeout, 2),
                 "tools_executed": tools_executed,
+                "tools_called": list(tools_called or []),
+                "round_latencies_ms": list(round_latencies_ms or []),
                 "error_type": type(exc).__name__,
             },
         )
@@ -567,14 +593,22 @@ def run_genie_chat(
             },
         ]
 
-        deadline = time.monotonic() + cfg.genie_request_timeout_seconds
+        turn_deadline = time.monotonic() + cfg.genie_turn_timeout_seconds
         total_tool_calls_executed = 0
+        tools_called: list[str] = []
+        round_latencies_ms: list[float] = []
         usage_totals: dict[str, int] = {}
         has_usage = False
         assistant_text = ""
 
         for round_index in range(cfg.genie_max_tool_rounds + 1):
-            remaining = deadline - time.monotonic()
+            remaining_turn = turn_deadline - time.monotonic()
+            round_timeout = (
+                remaining_turn
+                if remaining_turn <= 0
+                else min(cfg.genie_request_timeout_seconds, remaining_turn)
+            )
+            round_started = time.perf_counter()
             interaction = _call_interactions(
                 client,
                 model=model_name,
@@ -583,11 +617,14 @@ def run_genie_chat(
                 steps=conversation_steps,
                 max_output_tokens=cfg.genie_max_output_tokens,
                 thinking_level=cfg.genie_thinking_level,
-                remaining_timeout=remaining,
+                remaining_timeout=round_timeout,
                 request_id=request_id,
                 round_index=round_index,
                 tools_executed=total_tool_calls_executed,
+                tools_called=tools_called,
+                round_latencies_ms=round_latencies_ms,
             )
+            round_latencies_ms.append(round((time.perf_counter() - round_started) * 1000, 2))
             has_usage = _accumulate_usage(usage_totals, has_usage, interaction)
 
             function_calls = _extract_function_calls(interaction)
@@ -635,6 +672,7 @@ def run_genie_chat(
                     continue
 
                 total_tool_calls_executed += 1
+                tools_called.append(call["name"])
                 result_payload, is_error = dispatch_genie_tool(
                     ctx,
                     call["name"],

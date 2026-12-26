@@ -234,6 +234,7 @@ class Settings(BaseSettings):
     genie_enabled: bool = True
     genie_thinking_level: Literal["minimal", "low", "medium", "high", "xhigh"] | None = "low"
     genie_request_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+    genie_turn_timeout_seconds: float = Field(default=90.0, ge=5.0, le=180.0)
     genie_max_tool_rounds: int = Field(default=6, ge=1, le=10)
     genie_max_tool_calls_per_turn: int = Field(default=12, ge=1, le=25)
     genie_max_output_tokens: int = Field(default=1024, ge=64, le=4096)

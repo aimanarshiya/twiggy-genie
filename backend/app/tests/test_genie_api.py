@@ -692,6 +692,8 @@ def test_interactions_sdk_errors_report_status_code_and_timeout_phase(client, mo
     assert err_body["details"]["round_index"] == 1
     assert err_body["details"]["phase"] == "after_tools"
     assert err_body["details"]["tools_executed"] == 1
+    assert err_body["details"]["tools_called"] == ["search_restaurants"]
+    assert len(err_body["details"]["round_latencies_ms"]) == 1
     assert err_body["details"]["timeout_kind"] == "ReadTimeout"
     assert err_body["details"]["elapsed_ms"] >= 0
     assert any(
@@ -769,3 +771,74 @@ def test_genie_thinking_level_empty_string_omits_field(client, monkeypatch):
     )
     assert res.status_code == 200
     assert "thinking_level" not in fake.interactions.calls[0]["generation_config"]
+
+
+def test_per_round_timeout_is_not_starved_and_turn_deadline_is_enforced(client, monkeypatch):
+    token, _, settings = _setup_supabase_auth(monkeypatch, email="budget.test@example.test")
+    cfg = settings.model_copy(
+        update={
+            "genie_request_timeout_seconds": 30.0,
+            "genie_turn_timeout_seconds": 90.0,
+        }
+    )
+    monkeypatch.setattr("app.services.genie_service.get_settings", lambda: cfg)
+
+    # Simulate a fake clock advancing 16.5s during round 0.
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(genie_service.time, "monotonic", lambda: clock["now"])
+
+    class _ClockAdvancingInteractions:
+        def __init__(self):
+            self.timeouts: list[float] = []
+            self._step = 0
+
+        def create(self, **kwargs):
+            self.timeouts.append(kwargs["timeout"])
+            if self._step == 0:
+                self._step += 1
+                clock["now"] += 16.5
+                return _make_interaction(
+                    steps=[
+                        {
+                            "type": "function_call",
+                            "id": "call-search",
+                            "name": "search_restaurants",
+                            "arguments": {"city": "Bengaluru", "cuisine": "South Indian"},
+                        }
+                    ]
+                )
+            clock["now"] += 15.0
+            return _make_interaction(steps=[], output_text="Found restaurants!")
+
+    fake = SimpleNamespace(interactions=_ClockAdvancingInteractions())
+    monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: fake)
+    res = client.post(
+        "/api/genie/chat",
+        headers=_auth_header(token),
+        json={"message": "Find South Indian restaurants in Bengaluru"},
+    )
+    assert res.status_code == 200
+    # Round 1 gets its own full 30s per-round budget (NOT 13.5s left from a shared 30s timer).
+    assert fake.interactions.timeouts == [30.0, 30.0]
+
+    # When total turn ceiling is tighter than 2 rounds, round 1 raises DeadlineExhausted 504.
+    tight_cfg = settings.model_copy(
+        update={
+            "genie_request_timeout_seconds": 30.0,
+            "genie_turn_timeout_seconds": 15.0,
+        }
+    )
+    monkeypatch.setattr("app.services.genie_service.get_settings", lambda: tight_cfg)
+    clock["now"] = 2000.0
+    fake_tight = SimpleNamespace(interactions=_ClockAdvancingInteractions())
+    monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: fake_tight)
+    res_tight = client.post(
+        "/api/genie/chat",
+        headers=_auth_header(token),
+        json={"message": "Find South Indian restaurants in Bengaluru"},
+    )
+    assert res_tight.status_code == 504
+    tight_err = res_tight.json()["error"]
+    assert tight_err["code"] == "AI_TIMEOUT"
+    assert tight_err["details"]["timeout_kind"] == "DeadlineExhausted"
+    assert tight_err["details"]["tools_called"] == ["search_restaurants"]
