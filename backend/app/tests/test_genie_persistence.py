@@ -37,7 +37,7 @@ def _create_user(db_session, label: str) -> AuthenticatedUser:
 def _sample_response(
     text: str,
     *,
-    model: str = "gemini-helium",
+    model: str = "gemini-3.5-flash-lite",
     cost: float | None = 0.00123456,
 ) -> GenieChatResponse:
     return GenieChatResponse(

@@ -272,9 +272,9 @@ def test_genie_chat_full_search_add_preview_flow_uses_store_false_and_blocks_aut
     created_conv_id = body["conversation_id"]
     assert created_conv_id is not None
 
-    # Verify Interactions API contract used store=False, automatic_continuation=False, low thinking_level and default model gemini-helium
+    # Verify Interactions API contract used store=False, automatic_continuation=False, low thinking_level and default model gemini-3.5-flash-lite
     first_call = fake_client.interactions.calls[0]
-    assert first_call["model"] == "gemini-helium"
+    assert first_call["model"] == "gemini-3.5-flash-lite"
     assert first_call["store"] is False
     assert first_call["automatic_continuation"] is False
     assert first_call["generation_config"]["thinking_level"] == "low"

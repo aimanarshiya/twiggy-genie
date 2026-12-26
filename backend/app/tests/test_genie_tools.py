@@ -61,7 +61,7 @@ def test_tool_declarations_validate_against_installed_google_genai_sdk():
 
     validated = genai_interactions.CreateModelInteraction.model_validate(
         {
-            "model": "gemini-helium",
+            "model": "gemini-3.5-flash-lite",
             "store": False,
             "tools": declarations,
             "input": [{"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}],

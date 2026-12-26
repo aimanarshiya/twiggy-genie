@@ -171,7 +171,7 @@ def _rebuild_chat_response_from_pair(
         warnings=list(assistant_msg.warnings_json or []),
         prompt_injection_detected=bool(assistant_msg.prompt_injection_detected),
         usage=_extract_usage_from_message(assistant_msg),
-        model=assistant_msg.model or "gemini-helium",
+        model=assistant_msg.model or "gemini-3.5-flash-lite",
     )
 
 

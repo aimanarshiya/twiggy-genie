@@ -456,7 +456,7 @@ class Settings(BaseSettings):
         """Return the configured AI model or the approved default Gemini model."""
         if self.ai_model and self.ai_model.strip():
             return self.ai_model.strip()
-        return "gemini-helium"
+        return "gemini-3.5-flash-lite"
 
     @property
     def resolved_ai_provider(self) -> str:
