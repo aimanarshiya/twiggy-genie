@@ -272,6 +272,7 @@ def _build_safe_diagnostic_details(
     elapsed_ms: float,
     tools_executed: int,
     provider_status_code: int | None = None,
+    timeout_kind: str | None = None,
 ) -> dict[str, Any]:
     details: dict[str, Any] = {
         "round_index": round_index,
@@ -281,7 +282,16 @@ def _build_safe_diagnostic_details(
     }
     if provider_status_code is not None:
         details["provider_status_code"] = provider_status_code
+    if timeout_kind:
+        details["timeout_kind"] = timeout_kind
     return details
+
+
+def _extract_timeout_kind(exc: Exception) -> str:
+    cause = exc.__cause__
+    if cause is not None:
+        return type(cause).__name__
+    return type(exc).__name__
 
 
 def _call_interactions(
@@ -292,6 +302,7 @@ def _call_interactions(
     tools: list[dict[str, Any]],
     steps: list[dict[str, Any]],
     max_output_tokens: int,
+    thinking_level: str | None = "low",
     remaining_timeout: float,
     request_id: str | None = None,
     round_index: int = 0,
@@ -303,6 +314,7 @@ def _call_interactions(
             round_index=round_index,
             elapsed_ms=0.0,
             tools_executed=tools_executed,
+            timeout_kind="DeadlineExhausted",
         )
         logger.warning(
             "Genie request budget exhausted before Gemini call",
@@ -321,6 +333,13 @@ def _call_interactions(
             details=details,
         )
 
+    generation_config: dict[str, Any] = {
+        "max_output_tokens": max_output_tokens,
+        "tool_choice": "auto",
+    }
+    if thinking_level is not None:
+        generation_config["thinking_level"] = thinking_level
+
     call_started = time.perf_counter()
     try:
         return client.interactions.create(
@@ -329,10 +348,7 @@ def _call_interactions(
             automatic_continuation=False,
             system_instruction=system_instruction,
             tools=tools,
-            generation_config={
-                "max_output_tokens": max_output_tokens,
-                "tool_choice": "auto",
-            },
+            generation_config=generation_config,
             input=steps,
             timeout=remaining_timeout,
         )
@@ -341,13 +357,16 @@ def _call_interactions(
     except (interactions_errors.APIError, genai_errors.APIError) as exc:
         elapsed_ms = round((time.perf_counter() - call_started) * 1000, 2)
         status_code = _extract_provider_status_code(exc)
+        is_timeout = _is_timeout_error(exc) or status_code == 504
+        timeout_kind = _extract_timeout_kind(exc) if is_timeout else None
         details = _build_safe_diagnostic_details(
             round_index=round_index,
             elapsed_ms=elapsed_ms,
             tools_executed=tools_executed,
             provider_status_code=status_code,
+            timeout_kind=timeout_kind,
         )
-        if _is_timeout_error(exc) or status_code == 504:
+        if is_timeout:
             logger.warning(
                 "Gemini request timed out during Genie turn",
                 extra={
@@ -359,6 +378,7 @@ def _call_interactions(
                     "remaining_timeout_s": round(remaining_timeout, 2),
                     "tools_executed": tools_executed,
                     "provider_status_code": status_code,
+                    "timeout_kind": timeout_kind,
                     "error_type": type(exc).__name__,
                 },
             )
@@ -396,12 +416,14 @@ def _call_interactions(
         ) from None
     except Exception as exc:
         elapsed_ms = round((time.perf_counter() - call_started) * 1000, 2)
-        details = _build_safe_diagnostic_details(
-            round_index=round_index,
-            elapsed_ms=elapsed_ms,
-            tools_executed=tools_executed,
-        )
         if _is_timeout_error(exc):
+            timeout_kind = _extract_timeout_kind(exc)
+            details = _build_safe_diagnostic_details(
+                round_index=round_index,
+                elapsed_ms=elapsed_ms,
+                tools_executed=tools_executed,
+                timeout_kind=timeout_kind,
+            )
             logger.warning(
                 "Gemini request timed out during Genie turn",
                 extra={
@@ -412,6 +434,7 @@ def _call_interactions(
                     "elapsed_ms": elapsed_ms,
                     "remaining_timeout_s": round(remaining_timeout, 2),
                     "tools_executed": tools_executed,
+                    "timeout_kind": timeout_kind,
                     "error_type": type(exc).__name__,
                 },
             )
@@ -420,6 +443,11 @@ def _call_interactions(
                 code="AI_TIMEOUT",
                 details=details,
             ) from None
+        details = _build_safe_diagnostic_details(
+            round_index=round_index,
+            elapsed_ms=elapsed_ms,
+            tools_executed=tools_executed,
+        )
         logger.warning(
             "Unexpected upstream failure during Genie turn",
             extra={
@@ -554,6 +582,7 @@ def run_genie_chat(
                 tools=tool_declarations,
                 steps=conversation_steps,
                 max_output_tokens=cfg.genie_max_output_tokens,
+                thinking_level=cfg.genie_thinking_level,
                 remaining_timeout=remaining,
                 request_id=request_id,
                 round_index=round_index,

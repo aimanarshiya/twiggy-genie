@@ -272,11 +272,12 @@ def test_genie_chat_full_search_add_preview_flow_uses_store_false_and_blocks_aut
     created_conv_id = body["conversation_id"]
     assert created_conv_id is not None
 
-    # Verify Interactions API contract used store=False, automatic_continuation=False and default model gemini-helium
+    # Verify Interactions API contract used store=False, automatic_continuation=False, low thinking_level and default model gemini-helium
     first_call = fake_client.interactions.calls[0]
     assert first_call["model"] == "gemini-helium"
     assert first_call["store"] is False
     assert first_call["automatic_continuation"] is False
+    assert first_call["generation_config"]["thinking_level"] == "low"
     assert "peanut" in first_call["system_instruction"]
     assert "veg" in first_call["system_instruction"]
 
@@ -661,6 +662,8 @@ def test_interactions_sdk_errors_report_status_code_and_timeout_phase(client, mo
     req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1/interactions")
 
     # 1. Interactions APITimeoutError on round 1 (AFTER search_restaurants already ran)
+    timeout_exc = interactions_errors.APITimeoutError(request=req)
+    timeout_exc.__cause__ = httpx.ReadTimeout("read timed out")
     fake_after_tool_timeout = _FakeGenaiClient(
         [
             _make_interaction(
@@ -673,7 +676,7 @@ def test_interactions_sdk_errors_report_status_code_and_timeout_phase(client, mo
                     }
                 ]
             ),
-            interactions_errors.APITimeoutError(request=req),
+            timeout_exc,
         ]
     )
     monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: fake_after_tool_timeout)
@@ -689,6 +692,7 @@ def test_interactions_sdk_errors_report_status_code_and_timeout_phase(client, mo
     assert err_body["details"]["round_index"] == 1
     assert err_body["details"]["phase"] == "after_tools"
     assert err_body["details"]["tools_executed"] == 1
+    assert err_body["details"]["timeout_kind"] == "ReadTimeout"
     assert err_body["details"]["elapsed_ms"] >= 0
     assert any(
         getattr(rec, "request_id", None) == "diag-req-after-tool"
@@ -733,3 +737,35 @@ def test_interactions_sdk_errors_report_status_code_and_timeout_phase(client, mo
     assert res_400.json()["error"]["code"] == "AI_PROVIDER_ERROR"
     assert res_400.json()["error"]["details"]["provider_status_code"] == 400
     assert secret not in res_400.text
+
+
+def test_genie_thinking_level_empty_string_omits_field(client, monkeypatch):
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        jwt_secret="genie-thinking-test-secret-at-least-32-chars",
+        supabase_customer_auth_enabled=True,
+        supabase_url="https://twiggy-genie-test.supabase.co",
+        ai_api_key="dummy-key",
+        genie_thinking_level="",  # type: ignore[arg-type]
+    )
+    assert settings.genie_thinking_level is None
+
+    verifier = SupabaseCustomerTokenVerifier(settings)
+    verifier._jwks_client.fetch_data = lambda: {"keys": [_TEST_JWK]}
+    token = _mint_token(uuid4(), settings, email="thinking.none@example.test")
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.genie_service.get_settings", lambda: settings)
+    monkeypatch.setattr(
+        "app.services.auth_service.get_supabase_customer_token_verifier",
+        lambda _settings: verifier,
+    )
+    fake = _FakeGenaiClient([_make_interaction(steps=[], output_text="OK")])
+    monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: fake)
+    res = client.post(
+        "/api/genie/chat",
+        headers=_auth_header(token),
+        json={"message": "Find South Indian restaurants in Bengaluru"},
+    )
+    assert res.status_code == 200
+    assert "thinking_level" not in fake.interactions.calls[0]["generation_config"]
