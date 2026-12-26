@@ -16,3 +16,6 @@ pytest>=8.3.0
 
 # Phase 7: Remote Streamable HTTP MCP Server
 mcp>=2.4.1
+
+# Phase 2C-1: Gemini Interactions API Orchestrator
+google-genai>=3.8.0

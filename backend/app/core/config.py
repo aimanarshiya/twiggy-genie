@@ -230,6 +230,14 @@ class Settings(BaseSettings):
     ai_input_cost_per_1m_tokens_usd: float | None = Field(default=None, ge=0)
     ai_output_cost_per_1m_tokens_usd: float | None = Field(default=None, ge=0)
 
+    # Genie AI conversational orchestrator limits
+    genie_enabled: bool = True
+    genie_request_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+    genie_max_tool_rounds: int = Field(default=6, ge=1, le=10)
+    genie_max_tool_calls_per_turn: int = Field(default=12, ge=1, le=25)
+    genie_max_output_tokens: int = Field(default=1024, ge=64, le=4096)
+    genie_max_message_chars: int = Field(default=2000, ge=50, le=8000)
+
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["json", "text"] = "json"
@@ -439,6 +447,20 @@ class Settings(BaseSettings):
                 pass
             hosts.append(normalized)
         return hosts
+
+    @property
+    def resolved_ai_model(self) -> str:
+        """Return the configured AI model or the approved default Gemini model."""
+        if self.ai_model and self.ai_model.strip():
+            return self.ai_model.strip()
+        return "gemini-helium"
+
+    @property
+    def resolved_ai_provider(self) -> str:
+        """Return the normalized AI provider name (defaults to 'gemini')."""
+        if self.ai_provider and self.ai_provider.strip():
+            return self.ai_provider.strip().lower()
+        return "gemini"
 
     def require_database_url(self) -> str:
         database_url = _secret_value(self.database_url)

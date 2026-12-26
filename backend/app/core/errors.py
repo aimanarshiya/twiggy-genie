@@ -63,6 +63,36 @@ class ConfigurationError(AppError):
         super().__init__(code=code, message=message, status_code=500)
 
 
+class ServiceUnavailableError(AppError):
+    def __init__(
+        self,
+        message: str = "Service is temporarily unavailable.",
+        code: str = "SERVICE_UNAVAILABLE",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=503, details=details)
+
+
+class UpstreamServiceError(AppError):
+    def __init__(
+        self,
+        message: str = "Upstream provider request failed.",
+        code: str = "UPSTREAM_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=502, details=details)
+
+
+class GatewayTimeoutError(AppError):
+    def __init__(
+        self,
+        message: str = "Upstream provider timed out.",
+        code: str = "GATEWAY_TIMEOUT",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=504, details=details)
+
+
 def build_error_payload(
     code: str,
     message: str,

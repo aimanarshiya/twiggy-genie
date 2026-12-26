@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.routing import Mount
 
-from app.api import auth, cart, health, menus, orders, restaurants
+from app.api import auth, cart, genie, health, menus, orders, restaurants
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -127,6 +127,7 @@ def create_app(
     app.include_router(menus.router, prefix=settings.api_prefix)
     app.include_router(cart.router, prefix=settings.api_prefix)
     app.include_router(orders.router, prefix=settings.api_prefix)
+    app.include_router(genie.router, prefix=settings.api_prefix)
 
     # Mount Streamable HTTP MCP routes (handles exact /mcp path + protected resource metadata).
     if mcp_asgi_app is not None:

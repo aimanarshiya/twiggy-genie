@@ -1,5 +1,6 @@
 from app.models.cart import Cart, CartItem
 from app.models.dish import Dish
+from app.models.genie import GenieConversation, GenieMessage
 from app.models.order import Order
 from app.models.order_confirmation import OrderConfirmation
 from app.models.order_event import OrderEvent
@@ -17,4 +18,6 @@ __all__ = [
     "Order",
     "OrderItem",
     "OrderEvent",
+    "GenieConversation",
+    "GenieMessage",
 ]
