@@ -1,26 +1,93 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --ivory: #faf7f2;
+  --ivory-deep: #f3ede3;
+  --surface: #ffffff;
+  --surface-subtle: #fcfaf7;
+  --border: #e6ddd0;
+  --border-strong: #d4c7b5;
+  --charcoal: #1f1d1b;
+  --charcoal-muted: #5c544d;
+  --charcoal-subtle: #80756b;
+  --accent: #d9482c;
+  --accent-hover: #bf3b22;
+  --accent-soft: #fdf0ec;
+  --accent-border: #f3c8be;
+  --diet-green: #276738;
+  --diet-green-soft: #edf6ef;
+  --diet-green-border: #c2dec9;
+  --warn: #8a5308;
+  --warn-soft: #fef7e8;
+  --warn-border: #f2daa6;
+  --danger: #a82525;
+  --danger-soft: #fdf0f0;
+  --danger-border: #f0c2c2;
+  --shadow-card: 0 1px 2px rgba(31, 29, 27, 0.04), 0 8px 24px -12px rgba(31, 29, 27, 0.08);
+  --shadow-button: 0 1px 2px rgba(217, 72, 44, 0.25);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-ivory: var(--ivory);
+  --color-ivory-deep: var(--ivory-deep);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-charcoal: var(--charcoal);
+  --color-charcoal-muted: var(--charcoal-muted);
+  --color-charcoal-subtle: var(--charcoal-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+  --color-diet-green: var(--diet-green);
+  --color-diet-green-soft: var(--diet-green-soft);
+  --color-diet-green-border: var(--diet-green-border);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-border: var(--warn-border);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-border: var(--danger-border);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-plus-jakarta-sans), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html {
+    background-color: var(--ivory);
+    color: var(--charcoal);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: var(--ivory);
+    color: var(--charcoal);
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent-hover);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.surface-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+
+.font-display {
+  font-family: var(--font-display);
 }

@@ -41,7 +41,7 @@ backend/
 ## Key Design Decisions
 
 - **Monetary precision:** Existing `dishes.price` remains integer INR rupees (matching Supabase). All new cart, confirmation, and order tables store integer **paise** (`currency = "INR"`). Zero floating-point arithmetic is used for money.
-- **Database migrations:** Supabase SQL migrations under `supabase/migrations/` are the single source of truth: `20261223142349_remote_schema.sql`, `20261223203000_add_commerce_tables.sql`, then `20261224205200_add_supabase_identity_to_users.sql`. Never run migrations automatically at app startup.
+- **Database migrations:** Supabase SQL migrations under `supabase/migrations/` are the single source of truth (apply in order): `20261223142349_remote_schema.sql`, `20261223203000_add_commerce_tables.sql`, `20261224205200_add_supabase_identity_to_users.sql`, then `20261225223500_add_genie_conversations.sql`. Never run migrations automatically at app startup.
 - **Allergen safety:** Dishes with `allergens: []` are flagged `none_listed_unverified` with a warning (never falsely claimed allergen-free). Missing/malformed allergen records are flagged `unknown` and rejected for users with allergen restrictions.
 - **Confirmation & ₹2,000 policy:** `place_order` requires `explicit_confirmation=true`, a valid unexpired `confirmation_id`, matching SHA-256 `preview_hash` (bound to user, cart version, line items, prices, total, and threshold flag), and `reconfirmed_above_threshold=true` whenever total exceeds ₹2,000.00 (`200000` paise).
 - **Idempotency:** `UNIQUE (user_id, idempotency_key)` prevents duplicate orders on retries and rejects key reuse for a different confirmation.
@@ -103,16 +103,24 @@ See `.env.example` for the full list of placeholders:
 | `GET` | `/health`, `/api/health` | No | Component health (`api`, `database`, `mcp`) |
 | `POST` | `/api/eval/token` | No (deployed environments require `X-Eval-Api-Key` when enabled) | Issue bearer JWT for a validated evaluation profile |
 | `GET` | `/api/auth/me` | Bearer | Authenticated identity and profile |
+| `PATCH` | `/api/auth/me` | Supabase JWT | Partial update of `diet`, `allergens`, `city`, `budget` |
 | `GET` | `/api/restaurants` | No | Search restaurants with filters & pagination |
 | `GET` | `/api/restaurants/{id}` | No | Restaurant details |
-| `GET` | `/api/restaurants/{id}/menu` | Optional Bearer | Filtered menu (enforces profile diet when signed in) |
+| `GET` | `/api/restaurants/{id}/menu` | Optional Bearer | Filtered menu (intersects profile diet & allergens when signed in) |
 | `GET` | `/api/cart` | Bearer | View active cart with authoritative current prices |
 | `POST` | `/api/cart/items` | Bearer | Add dish by ID (enforces open status, single-restaurant, diet & allergens) |
+| `PATCH` | `/api/cart/items/{dish_id}` | Bearer | Update item quantity (1–50) |
+| `DELETE` | `/api/cart/items/{dish_id}` | Bearer | Remove a specific dish from the cart |
+| `DELETE` | `/api/cart` | Bearer | Clear authenticated customer's cart |
 | `POST` | `/api/orders/preview` | Bearer | Preview cart & issue short-lived `confirmation_id` + `preview_hash` |
 | `POST` | `/api/orders` | Bearer | Place explicitly confirmed, idempotent order |
 | `GET` | `/api/orders` | Bearer | List authenticated user's orders |
 | `GET` | `/api/orders/{order_id}` | Bearer | Track authenticated user's order |
 | `POST` | `/api/orders/{order_id}/cancel` | Bearer | Cancel order (state-machine enforced + event log) |
+| `POST` | `/api/genie/chat` | Supabase JWT | Persistent Gemini 3.5 Flash Lite turn with 12 allowlisted tools |
+| `GET` | `/api/genie/conversations` | Supabase JWT | List customer conversations |
+| `GET` | `/api/genie/conversations/{id}` | Supabase JWT | Read conversation transcript & cards |
+| `DELETE` | `/api/genie/conversations/{id}` | Supabase JWT | Hard-delete conversation (`204 No Content`) |
 
 ## Remote MCP Server (`/mcp`)
 
