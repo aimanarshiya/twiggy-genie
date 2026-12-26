@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_supabase_customer
@@ -29,11 +29,13 @@ router = APIRouter(prefix="/genie", tags=["genie"])
 )
 def genie_chat(
     payload: GenieChatRequest,
+    request: Request,
     current_user: AuthenticatedUser = Depends(get_current_supabase_customer),
     db: Session = Depends(get_db),
 ) -> GenieChatResponse:
     """Authenticate strictly via Supabase customer JWT and run a persistent, sandboxed Genie turn."""
-    return run_genie_chat(db, current_user, payload)
+    request_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
+    return run_genie_chat(db, current_user, payload, request_id=request_id)
 
 
 @router.get(

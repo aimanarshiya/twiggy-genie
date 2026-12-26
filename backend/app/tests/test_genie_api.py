@@ -10,6 +10,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from google.genai import _interactions_errors as interactions_errors
 from google.genai import errors as genai_errors
 from jwt.algorithms import ECAlgorithm
 from sqlalchemy import func, select
@@ -271,10 +272,11 @@ def test_genie_chat_full_search_add_preview_flow_uses_store_false_and_blocks_aut
     created_conv_id = body["conversation_id"]
     assert created_conv_id is not None
 
-    # Verify Interactions API contract used store=False and default model gemini-helium
+    # Verify Interactions API contract used store=False, automatic_continuation=False and default model gemini-helium
     first_call = fake_client.interactions.calls[0]
     assert first_call["model"] == "gemini-helium"
     assert first_call["store"] is False
+    assert first_call["automatic_continuation"] is False
     assert "peanut" in first_call["system_instruction"]
     assert "veg" in first_call["system_instruction"]
 
@@ -631,3 +633,103 @@ def test_inflight_duplicate_client_message_id_returns_409_without_double_executi
     finally:
         with genie_service._INFLIGHT_LOCK:
             genie_service._INFLIGHT_CLIENT_MSG_KEYS.discard((internal_uid, "inflight-1"))
+
+
+def test_create_gemini_client_disables_silent_sdk_retries():
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        jwt_secret="genie-retry-test-jwt-secret-at-least-32-chars",
+        ai_api_key="dummy-key-for-sdk-config-check",
+    )
+    client = genie_service._create_gemini_client(settings)
+    try:
+        retry_config = client.interactions.sdk_configuration.retry_config
+        assert retry_config is not None
+        assert retry_config.max_retries == 0
+    finally:
+        client.close()
+
+
+def test_interactions_sdk_errors_report_status_code_and_timeout_phase(client, monkeypatch, caplog):
+    secret = "super-secret-gemini-key-never-leak"
+    token, _, _ = _setup_supabase_auth(
+        monkeypatch,
+        email="diag.errors@example.test",
+        ai_api_key=secret,
+    )
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1/interactions")
+
+    # 1. Interactions APITimeoutError on round 1 (AFTER search_restaurants already ran)
+    fake_after_tool_timeout = _FakeGenaiClient(
+        [
+            _make_interaction(
+                steps=[
+                    {
+                        "type": "function_call",
+                        "id": "call-search",
+                        "name": "search_restaurants",
+                        "arguments": {"city": "Bengaluru"},
+                    }
+                ]
+            ),
+            interactions_errors.APITimeoutError(request=req),
+        ]
+    )
+    monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: fake_after_tool_timeout)
+    with caplog.at_level(logging.WARNING):
+        res_timeout = client.post(
+            "/api/genie/chat",
+            headers={**_auth_header(token), "X-Request-ID": "diag-req-after-tool"},
+            json={"message": "Find South Indian restaurants in Bengaluru"},
+        )
+    assert res_timeout.status_code == 504
+    err_body = res_timeout.json()["error"]
+    assert err_body["code"] == "AI_TIMEOUT"
+    assert err_body["details"]["round_index"] == 1
+    assert err_body["details"]["phase"] == "after_tools"
+    assert err_body["details"]["tools_executed"] == 1
+    assert err_body["details"]["elapsed_ms"] >= 0
+    assert any(
+        getattr(rec, "request_id", None) == "diag-req-after-tool"
+        and getattr(rec, "phase", None) == "after_tools"
+        for rec in caplog.records
+    )
+
+    # 2. Interactions APIStatusError(429) surfaces 429 AI_RATE_LIMITED cleanly without secret leak
+    resp_429 = httpx.Response(429, request=req, json={"error": {"message": f"quota {secret}"}})
+    err_429 = interactions_errors.APIStatusError(
+        f"Rate limit exceeded key={secret}",
+        response=resp_429,
+        body={"error": {"message": f"quota {secret}"}},
+    )
+    monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: _FakeGenaiClient([err_429]))
+    res_429 = client.post(
+        "/api/genie/chat",
+        headers={**_auth_header(token), "X-Request-ID": "diag-req-429"},
+        json={"message": "Find South Indian restaurants in Bengaluru"},
+    )
+    assert res_429.status_code == 429
+    assert res_429.json()["error"]["code"] == "AI_RATE_LIMITED"
+    assert res_429.json()["error"]["details"]["provider_status_code"] == 429
+    assert res_429.json()["error"]["details"]["phase"] == "before_tools"
+    assert res_429.json()["error"]["details"]["round_index"] == 0
+    assert secret not in res_429.text
+
+    # 3. Interactions APIStatusError(400) surfaces provider_status_code=400 safely
+    resp_400 = httpx.Response(400, request=req, json={"error": {"message": f"bad schema {secret}"}})
+    err_400 = interactions_errors.APIStatusError(
+        f"Bad request key={secret}",
+        response=resp_400,
+        body={"error": {"message": f"bad schema {secret}"}},
+    )
+    monkeypatch.setattr(genie_service, "_create_gemini_client", lambda _cfg: _FakeGenaiClient([err_400]))
+    res_400 = client.post(
+        "/api/genie/chat",
+        headers={**_auth_header(token), "X-Request-ID": "diag-req-400"},
+        json={"message": "Find South Indian restaurants in Bengaluru"},
+    )
+    assert res_400.status_code == 502
+    assert res_400.json()["error"]["code"] == "AI_PROVIDER_ERROR"
+    assert res_400.json()["error"]["details"]["provider_status_code"] == 400
+    assert secret not in res_400.text

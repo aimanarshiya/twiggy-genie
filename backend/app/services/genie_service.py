@@ -8,11 +8,14 @@ from typing import Any, Iterator, Protocol
 
 import httpx
 from google import genai
+from google.genai import _interactions_errors as interactions_errors
 from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.errors import (
+    AppError,
     ConflictError,
     GatewayTimeoutError,
     ServiceUnavailableError,
@@ -237,13 +240,48 @@ def _create_gemini_client(settings: Settings) -> GenaiClientProtocol:
             "Gemini API key is not configured on the server.",
             code="AI_NOT_CONFIGURED",
         )
-    return genai.Client(api_key=secret_key)
+    # Disable silent SDK retries (default attempts=5 retries 408/409/429/5XX/timeouts
+    # with per-attempt timeouts), ensuring deterministic error reporting and bounded latency.
+    return genai.Client(
+        api_key=secret_key,
+        http_options=genai_types.HttpOptions(
+            retry_options=genai_types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
 
 def _is_timeout_error(exc: Exception) -> bool:
-    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException, interactions_errors.APITimeoutError)):
         return True
     return "timeout" in type(exc).__name__.lower()
+
+
+def _extract_provider_status_code(exc: Exception) -> int | None:
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return code
+    return None
+
+
+def _build_safe_diagnostic_details(
+    *,
+    round_index: int,
+    elapsed_ms: float,
+    tools_executed: int,
+    provider_status_code: int | None = None,
+) -> dict[str, Any]:
+    details: dict[str, Any] = {
+        "round_index": round_index,
+        "phase": "before_tools" if tools_executed == 0 else "after_tools",
+        "elapsed_ms": elapsed_ms,
+        "tools_executed": tools_executed,
+    }
+    if provider_status_code is not None:
+        details["provider_status_code"] = provider_status_code
+    return details
 
 
 def _call_interactions(
@@ -255,16 +293,40 @@ def _call_interactions(
     steps: list[dict[str, Any]],
     max_output_tokens: int,
     remaining_timeout: float,
+    request_id: str | None = None,
+    round_index: int = 0,
+    tools_executed: int = 0,
 ) -> Any:
+    phase = "before_tools" if tools_executed == 0 else "after_tools"
     if remaining_timeout <= 0:
+        details = _build_safe_diagnostic_details(
+            round_index=round_index,
+            elapsed_ms=0.0,
+            tools_executed=tools_executed,
+        )
+        logger.warning(
+            "Genie request budget exhausted before Gemini call",
+            extra={
+                "request_id": request_id,
+                "model": model,
+                "round_index": round_index,
+                "phase": phase,
+                "remaining_timeout_s": round(remaining_timeout, 2),
+                "tools_executed": tools_executed,
+            },
+        )
         raise GatewayTimeoutError(
             "Genie request timed out before completing.",
             code="AI_TIMEOUT",
+            details=details,
         )
+
+    call_started = time.perf_counter()
     try:
         return client.interactions.create(
             model=model,
             store=False,
+            automatic_continuation=False,
             system_instruction=system_instruction,
             tools=tools,
             generation_config={
@@ -276,36 +338,105 @@ def _call_interactions(
         )
     except GatewayTimeoutError:
         raise
-    except genai_errors.APIError as exc:
-        status_code = getattr(exc, "code", None)
-        logger.warning(
-            "Gemini API error during Genie turn",
-            extra={"provider_status_code": status_code, "model": model},
+    except (interactions_errors.APIError, genai_errors.APIError) as exc:
+        elapsed_ms = round((time.perf_counter() - call_started) * 1000, 2)
+        status_code = _extract_provider_status_code(exc)
+        details = _build_safe_diagnostic_details(
+            round_index=round_index,
+            elapsed_ms=elapsed_ms,
+            tools_executed=tools_executed,
+            provider_status_code=status_code,
         )
-        if status_code == 504:
+        if _is_timeout_error(exc) or status_code == 504:
+            logger.warning(
+                "Gemini request timed out during Genie turn",
+                extra={
+                    "request_id": request_id,
+                    "model": model,
+                    "round_index": round_index,
+                    "phase": phase,
+                    "elapsed_ms": elapsed_ms,
+                    "remaining_timeout_s": round(remaining_timeout, 2),
+                    "tools_executed": tools_executed,
+                    "provider_status_code": status_code,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise GatewayTimeoutError(
                 "The AI provider timed out while processing your request.",
                 code="AI_TIMEOUT",
+                details=details,
+            ) from None
+
+        logger.warning(
+            "Gemini API error during Genie turn",
+            extra={
+                "request_id": request_id,
+                "model": model,
+                "round_index": round_index,
+                "phase": phase,
+                "elapsed_ms": elapsed_ms,
+                "remaining_timeout_s": round(remaining_timeout, 2),
+                "tools_executed": tools_executed,
+                "provider_status_code": status_code,
+                "error_type": type(exc).__name__,
+            },
+        )
+        if status_code == 429:
+            raise AppError(
+                code="AI_RATE_LIMITED",
+                message="The AI provider is temporarily rate-limited. Please retry shortly.",
+                status_code=429,
+                details=details,
             ) from None
         raise UpstreamServiceError(
             "The AI provider failed to process your request.",
             code="AI_PROVIDER_ERROR",
-            details={"provider_status_code": status_code} if isinstance(status_code, int) else {},
+            details=details,
         ) from None
     except Exception as exc:
+        elapsed_ms = round((time.perf_counter() - call_started) * 1000, 2)
+        details = _build_safe_diagnostic_details(
+            round_index=round_index,
+            elapsed_ms=elapsed_ms,
+            tools_executed=tools_executed,
+        )
         if _is_timeout_error(exc):
-            logger.warning("Gemini request timed out", extra={"model": model})
+            logger.warning(
+                "Gemini request timed out during Genie turn",
+                extra={
+                    "request_id": request_id,
+                    "model": model,
+                    "round_index": round_index,
+                    "phase": phase,
+                    "elapsed_ms": elapsed_ms,
+                    "remaining_timeout_s": round(remaining_timeout, 2),
+                    "tools_executed": tools_executed,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise GatewayTimeoutError(
                 "The AI provider timed out while processing your request.",
                 code="AI_TIMEOUT",
+                details=details,
             ) from None
         logger.warning(
             "Unexpected upstream failure during Genie turn",
-            extra={"error_type": type(exc).__name__, "model": model},
+            extra={
+                "request_id": request_id,
+                "model": model,
+                "round_index": round_index,
+                "phase": phase,
+                "elapsed_ms": elapsed_ms,
+                "remaining_timeout_s": round(remaining_timeout, 2),
+                "tools_executed": tools_executed,
+                "error_type": type(exc).__name__,
+            },
         )
         raise UpstreamServiceError(
             "The AI provider failed to process your request.",
             code="AI_PROVIDER_ERROR",
+            details=details,
         ) from None
 
 
@@ -316,6 +447,7 @@ def run_genie_chat(
     *,
     settings: Settings | None = None,
     genai_client: GenaiClientProtocol | None = None,
+    request_id: str | None = None,
 ) -> GenieChatResponse:
     """Execute one persistent, authenticated Genie AI turn with DB-backed idempotency."""
     cfg = settings or get_settings()
@@ -423,6 +555,9 @@ def run_genie_chat(
                 steps=conversation_steps,
                 max_output_tokens=cfg.genie_max_output_tokens,
                 remaining_timeout=remaining,
+                request_id=request_id,
+                round_index=round_index,
+                tools_executed=total_tool_calls_executed,
             )
             has_usage = _accumulate_usage(usage_totals, has_usage, interaction)
 
