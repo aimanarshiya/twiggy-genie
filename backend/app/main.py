@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.routing import Mount
 
-from app.api import auth, cart, genie, health, menus, orders, restaurants
+from app.api import addresses, auth, cart, genie, health, menus, orders, restaurants, staging_tracking
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -80,7 +80,7 @@ def create_app(
             allow_origins=settings.cors_origins_list,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID", "Mcp-Session-Id", "MCP-Protocol-Version"],
+            allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID", "X-Tracking-Simulator-Key", "Mcp-Session-Id", "MCP-Protocol-Version"],
             expose_headers=["Mcp-Session-Id"],
         )
 
@@ -123,10 +123,12 @@ def create_app(
     app.include_router(health.router)
     app.include_router(health.router, prefix=settings.api_prefix)
     app.include_router(auth.router, prefix=settings.api_prefix)
+    app.include_router(addresses.router, prefix=settings.api_prefix)
     app.include_router(restaurants.router, prefix=settings.api_prefix)
     app.include_router(menus.router, prefix=settings.api_prefix)
     app.include_router(cart.router, prefix=settings.api_prefix)
     app.include_router(orders.router, prefix=settings.api_prefix)
+    app.include_router(staging_tracking.router, prefix=settings.api_prefix)
     app.include_router(genie.router, prefix=settings.api_prefix)
 
     # Mount Streamable HTTP MCP routes (handles exact /mcp path + protected resource metadata).

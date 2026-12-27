@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { isApiError } from "@/lib/api/errors";
 import { placeOrder, previewOrder } from "@/lib/api/orders";
-import type { OrderOut, OrderPreviewResponse } from "@/lib/api/types";
+import { listAddresses } from "@/lib/api/addresses";
+import type { DeliveryAddress, OrderOut, OrderPreviewResponse } from "@/lib/api/types";
 
 function generateIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -39,6 +40,8 @@ export function OrderPreviewModal({
 
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [preview, setPreview] = useState<OrderPreviewResponse | null>(null);
+  const [addresses, setAddresses] = useState<DeliveryAddress[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState("");
   const [previewError, setPreviewError] = useState<{
     message: string;
     requestId: string | null;
@@ -54,7 +57,7 @@ export function OrderPreviewModal({
   } | null>(null);
   const [placedOrder, setPlacedOrder] = useState<OrderOut | null>(null);
 
-  const loadPreview = useCallback(async () => {
+  const loadPreview = useCallback(async (addressId?: string) => {
     setLoadingPreview(true);
     setPreviewError(null);
     setPlaceError(null);
@@ -63,7 +66,14 @@ export function OrderPreviewModal({
     setIdempotencyKey(generateIdempotencyKey());
 
     try {
-      const result = await previewOrder(getAccessToken);
+      let resolvedAddressId = addressId;
+      if (resolvedAddressId === undefined) {
+        const saved = await listAddresses(getAccessToken);
+        setAddresses(saved);
+        resolvedAddressId = saved.find((item) => item.is_default)?.id ?? saved[0]?.id;
+        setSelectedAddressId(resolvedAddressId ?? "");
+      }
+      const result = await previewOrder(getAccessToken, resolvedAddressId || undefined);
       setPreview(result);
     } catch (err) {
       setPreview(null);
@@ -110,6 +120,8 @@ export function OrderPreviewModal({
   const checksFailed = Boolean(preview && (!preview.dietary_check_passed || !preview.allergen_check_passed));
   const canConfirm = Boolean(
     preview
+    && preview.delivery_address
+    && !loadingPreview
     && !isExpired
     && !checksFailed
     && (!needsThresholdCheck || reconfirmed),
@@ -237,6 +249,24 @@ export function OrderPreviewModal({
                 <p className="font-display text-sm font-semibold text-charcoal break-words">
                   {preview.restaurant_name}
                 </p>
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor="checkout-address" className="text-[11px] text-charcoal-subtle">Delivery address</label>
+                {addresses.length > 0 ? <select
+                  id="checkout-address"
+                  value={selectedAddressId}
+                  disabled={placing || loadingPreview}
+                  onChange={(event) => {
+                    const nextId = event.target.value;
+                    setSelectedAddressId(nextId);
+                    void loadPreview(nextId);
+                  }}
+                  className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-charcoal"
+                >{addresses.map((address) => <option key={address.id} value={address.id}>{address.label} · {address.city} {address.is_default ? "(default)" : ""}</option>)}</select> : <p className="text-sm text-danger">Add a delivery address in your profile before confirming this order. <Link href="/profile" className="font-semibold underline">Manage addresses</Link></p>}
+                {preview.delivery_address && <p className="text-xs text-charcoal-muted">{preview.delivery_address.recipient_name} · {preview.delivery_address.house_details}, {preview.delivery_address.street_locality}, {preview.delivery_address.city}, {preview.delivery_address.state} {preview.delivery_address.postal_code}</p>}
+                {preview.preparation_estimate_minutes != null && <p className="text-xs text-charcoal-muted">Maximum listed dish preparation estimate: {preview.preparation_estimate_minutes} minutes.</p>}
+                {preview.delivery_distance_km != null && <p className="text-xs text-charcoal-muted">Straight-line distance: {preview.delivery_distance_km} km. This is not road distance or a delivery ETA.</p>}
               </div>
               {expiry && (
                 <span

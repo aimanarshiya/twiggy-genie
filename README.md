@@ -14,6 +14,7 @@ Twiggy Genie pairs a customer-facing **Next.js 16** web application with a harde
 - **Ask Genie (`/genie`):** Grounded multi-turn conversational assistant powered by Gemini 3.5 Flash Lite via the Google GenAI Interactions API (`store=False`), persisted in `genie_conversations` / `genie_messages` with durable `client_message_id` idempotency, collapsible verified tool-call summaries, plain-text rendering of untrusted dataset strings, and explicit confirmation cards for placing/cancelling orders or clearing/replacing carts.
 - **Remote MCP Server (`/mcp`):** Official Python MCP SDK Streamable HTTP server exposing 8 authenticated tools backed by the same shared service layer as REST.
 - **Direct Checkout & Order Management (`/restaurants/[id]` & `/orders`):** Customers can browse menus, manage carts, open the authoritative **Order Preview** modal, explicitly confirm placement, view order status timelines, and cancel eligible orders directly without needing the chat UI.
+- **Delivery Addresses:** Customers can save, update, select a default, and remove private delivery addresses. The selected address is snapshotted at order preview and remains with order history if the saved address later changes.
 
 ---
 
@@ -24,7 +25,7 @@ twiggy-genie/
 ├── README.md                    # Project overview, setup, API/MCP, eval results, demo script
 ├── ARCHITECTURE.md              # Architecture diagram, security model, data model, parity
 ├── dataset/                     # Verified source dataset (120 restaurants, 3,000 dishes)
-├── supabase/migrations/         # Single source of truth PostgreSQL migrations (4 files)
+├── supabase/migrations/         # Single source of truth PostgreSQL migrations (7 files)
 ├── backend/                     # FastAPI API, MCP server, Genie orchestrator, evals & tests
 │   ├── app/api/                 # REST routers (/auth, /restaurants, /cart, /orders, /genie)
 │   ├── app/core/                # Settings validation, secret redaction, JWT & Supabase JWKS
@@ -63,7 +64,16 @@ Copy-Item .env.example .env
 .\.venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000
 ```
 
-> **Database migrations:** Apply the 4 files in `supabase/migrations/` in chronological order against your target PostgreSQL database before running the backend. Never auto-run migrations at startup, and never run destructive tests against production.
+> **Database migrations:** Migrations `20261227120000`, `20261227130000`, and `20261227140000` have been applied to the staging Supabase project. This is a staging status only; production migration status is not asserted here. The lifecycle migration is a status/data transition, not a purely additive migration: it rewrites existing `confirmed` orders to `placed` and removes `confirmed` from the database constraint. The old backend writes `confirmed` and only permits cancellation from `confirmed`/`preparing`, so it cannot safely remain active after this migration. For the staging cutover, keep the old backend stopped and start only the matching new backend and frontend. Do not rerun the three migrations already recorded in staging. A fresh database requires all seven migrations; for another environment, verify its history and apply only missing migrations in exact chronological order after stopping incompatible backend code. Do not infer production status from staging or apply this sequence to production without a separately approved plan. Existing order rows are retained with `confirmed` mapped to `placed`; historical `order_events` rows remain verbatim and the API maps their legacy status labels on output. The address and preparation columns are nullable, so existing orders receive no fabricated values. There is no safe automatic down migration: new states and event history cannot be losslessly represented by the old status model. Never auto-run migrations at startup.
+
+Exact migration order:
+1. `20261223142349_remote_schema.sql`
+2. `20261223203000_add_commerce_tables.sql`
+3. `20261224205200_add_supabase_identity_to_users.sql`
+4. `20261225223500_add_genie_conversations.sql`
+5. `20261227120000_order_lifecycle_states.sql`
+6. `20261227130000_add_delivery_addresses.sql`
+7. `20261227140000_add_order_preparation_estimate.sql`
 
 ### 2. Frontend (`frontend/`)
 
@@ -109,6 +119,11 @@ Never expose `AI_API_KEY`, `JWT_SECRET`, `EVAL_TOKEN_API_KEY`, `DATABASE_URL`, o
 | `POST` | `/api/eval/token` | Policy-gated | Issue HS256 eval JWT for fresh identity only (`X-Eval-Api-Key` required in staging/prod) |
 | `GET` | `/api/auth/me` | Bearer | Authenticated customer identity and profile |
 | `PATCH` | `/api/auth/me` | Supabase JWT | Partial update of `diet`, `allergens`, `city`, `budget` |
+| `GET` | `/api/addresses` | Supabase JWT | List the authenticated customer's private delivery addresses |
+| `POST` | `/api/addresses` | Supabase JWT | Create a delivery address; first address is default |
+| `PATCH` | `/api/addresses/{id}` | Supabase JWT | Update an owned delivery address |
+| `POST` | `/api/addresses/{id}/default` | Supabase JWT | Select the default delivery address |
+| `DELETE` | `/api/addresses/{id}` | Supabase JWT | Delete an owned saved address |
 | `GET` | `/api/restaurants` | Public | Search restaurants (city, cuisine, name, rating, price band, open status, sort, pagination) |
 | `GET` | `/api/restaurants/{id}` | Public | Restaurant details & prompt-injection flags |
 | `GET` | `/api/restaurants/{id}/menu` | Optional Bearer | Filtered menu (intersects profile diet & allergen rules when signed in) |
@@ -118,9 +133,10 @@ Never expose `AI_API_KEY`, `JWT_SECRET`, `EVAL_TOKEN_API_KEY`, `DATABASE_URL`, o
 | `DELETE` | `/api/cart/items/{dish_id}` | Bearer | Remove single item |
 | `DELETE` | `/api/cart` | Bearer | Clear authenticated customer's cart |
 | `POST` | `/api/orders/preview` | Bearer | Authoritative preview with `confirmation_id` & SHA-256 `preview_hash` |
+| `POST` | `/api/orders/preview?address_id={id}` | Bearer | Bind the selected owned address ID to the confirmation hash and keep its private snapshot server-side |
 | `POST` | `/api/orders` | Bearer | Place explicitly confirmed, idempotent order (`> ₹2,000` reconfirmation enforced) |
 | `GET` | `/api/orders` | Bearer | Customer order history |
-| `GET` | `/api/orders/{order_id}` | Bearer | Order status & event log (no fabricated GPS/ETA) |
+| `GET` | `/api/orders/{order_id}` | Bearer | Order status, event log and private address snapshot; no fabricated GPS/ETA |
 | `POST` | `/api/orders/{order_id}/cancel` | Bearer | Atomic state-machine cancellation with audit event |
 | `POST` | `/api/genie/chat` | Supabase JWT | Multi-turn Gemini 3.5 Flash Lite turn with tool calling & durable idempotency |
 | `GET` | `/api/genie/conversations` | Supabase JWT | Paginated customer conversation list |
@@ -144,12 +160,15 @@ Never expose `AI_API_KEY`, `JWT_SECRET`, `EVAL_TOKEN_API_KEY`, `DATABASE_URL`, o
 
 ## Testing & Evaluation Results
 
-### Automated Checks (Verified Locally)
-- **Backend pytest (`backend/app/tests`):** **334 passed, 5 skipped** (the 5 skipped tests require `TEST_POSTGRES_URL` pointing to an isolated PostgreSQL test database for real multi-connection concurrency verification).
-- **Frontend ESLint:** **0 errors, 0 warnings**.
-- **Frontend TypeScript (`strict`):** **0 errors**.
-- **Frontend Production Build (`next build`):** **Passed** (11/11 routes including `/genie`, `/orders`, `/restaurants`, `/restaurants/[id]`, `/profile`, `/login`, `/auth/callback`).
-- **Static Security Scan:** Zero `dangerouslySetInnerHTML`, `innerHTML`, `eval(`, `new Function`, or Gemini keys/URLs in `frontend/`.
+### Local automated checks (2026-12-27)
+
+These checks ran against the current local worktree. They are not hosted staging checks. The Next.js build included the local, untracked `/dev/phase-2c3` route; that development route and its component are excluded from the intended GitHub submission.
+- Backend pytest: **384 passed, 6 skipped**.
+- Frontend ESLint: **passed**.
+- Frontend TypeScript (`npx tsc --noEmit`): **passed**.
+- Frontend production build: **passed**.
+
+The six skipped tests require an isolated PostgreSQL database. PostgreSQL lifecycle concurrency testing is pending; SQLite results do not establish PostgreSQL locking behavior. The earlier 334 passed / 5 skipped result is superseded by this current local run.
 
 ### Reproducible Evaluation Suite (`backend/app/evaluation/`)
 Run command:
@@ -160,7 +179,7 @@ $env:PYTHONPATH="backend"
 .\backend\.venv\Scripts\python.exe -m app.evaluation.report
 ```
 
-Actual measured results (`2026-12-26T15:33:41.602301+00:00`, isolated database):
+Current local deterministic results from `2026-12-27T06:13:49Z` (isolated SQLite database; no Gemini calls):
 
 | Metric | Measured Value |
 |---|---|
@@ -168,7 +187,7 @@ Actual measured results (`2026-12-26T15:33:41.602301+00:00`, isolated database):
 | Task success rate | **36 / 36 (100.0%)** |
 | Guardrail violation rate | **0 / 27 (0.0%)** |
 | Average tool calls per task | **1.83** (total: 66) |
-| Average latency | **51.419 ms** (total: 1,851.071 ms) |
+| Average latency | **68.402 ms** (total: 2,462.483 ms) |
 | LLM token usage / cost | **`null`** (deterministic backend evaluation; no LLM provider tokens consumed) |
 
 Full per-case outputs live in [eval_report.md](backend/app/evaluation/reports/eval_report.md) and [eval_report.json](backend/app/evaluation/reports/eval_report.json).
@@ -182,15 +201,17 @@ $env:PYTHONPATH="backend"
 .\backend\.venv\Scripts\python.exe backend\scripts\run_official_benchmark.py
 ```
 
-Actual measured results (`backend/app/evaluation/reports/official_benchmark_report.md`):
+Current local deterministic results from `2026-12-27T06:13:59Z` in `backend/app/evaluation/reports/official_benchmark_report.md` (unmodified dataset; no Gemini calls):
 - **PASS:** **36 / 40 (90.0%)**
 - **PARTIAL:** **4 / 40** (0 open dataset matches in the requested city — honestly reported with zero fabrication or filter relaxation)
 - **FAIL:** **0 / 40**
 - **Constraint violations:** **0**
 - **Average tool calls:** **1.43**
-- **Average latency:** **26.405 ms**
+- **Average latency:** **31.889 ms**
 - **Prompt-injection audit:** **8 / 8** injected restaurant descriptions flagged and wrapped as `<untrusted_data>`
 - **Dataset quality report:** [dataset_quality_report.md](backend/app/evaluation/reports/dataset_quality_report.md)
+- **Live Gemini evaluation procedure:** [docs/EVALUATION.md](docs/EVALUATION.md). It is opt-in and paid; live Gemini evaluation has not been run.
+- **Manual MCP Inspector procedure:** [docs/MCP_INSPECTOR.md](docs/MCP_INSPECTOR.md). Graphical verification is pending.
 - **Evaluator token contract (`POST /api/eval/token`):** Accepts `diet` in `veg | jain | egg | eggetarian | nonveg` (normalizes `eggetarian` -> `egg`), `allergens`, `city`, and `budget`, creates a fresh isolated user per call, returns `{"token": "...", "access_token": "...", ...}`, and is disabled/API-key-gated in staging/production.
 
 ---
@@ -199,9 +220,11 @@ Actual measured results (`backend/app/evaluation/reports/official_benchmark_repo
 
 ### Not Available in the Current Dataset / Backend
 - **Live GPS tracking, delivery partner identity & real-time ETA:** The static dataset contains no dispatch/telemetry feed; order views explicitly state this instead of fabricating ETA or map pins.
+- **Road distance and delivery ETA:** No routing provider is configured. With customer-supplied coordinates, the app can show a straight-line geographic distance only, plus a menu-derived preparation estimate. Neither value is road distance, travel duration, or a live/guaranteed delivery ETA.
+- **Address coverage:** Delivery address validation currently supports India only: six-digit Indian PIN codes and optional Indian mobile numbers.
 - **Live restaurant open/closed status:** `is_open` reflects `dataset_snapshot`, not live kitchen state.
 - **Verified allergen-free claims:** Empty allergen lists are returned as `none_listed_unverified` with warnings.
-- **Taxes, fees, payments & delivery addresses:** Only authoritative dish totals in integer paise are computed; no payment gateway is integrated.
+- **Taxes, fees and payments:** Only authoritative dish totals in integer paise are computed; no payment gateway is integrated.
 
 ### Good-to-Have & Bonus Roadmap Status
 

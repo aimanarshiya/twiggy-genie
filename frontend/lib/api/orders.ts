@@ -9,10 +9,12 @@ import type {
 /** Creates a short-lived authoritative order preview for the active cart. */
 export function previewOrder(
   getAccessToken: AccessTokenProvider,
+  addressId?: string,
 ): Promise<OrderPreviewResponse> {
+  const query = addressId ? `?address_id=${encodeURIComponent(addressId)}` : "";
   return apiRequest<OrderPreviewResponse>({
     method: "POST",
-    path: "/api/orders/preview",
+    path: `/api/orders/preview${query}`,
     auth: "required",
     getAccessToken,
   });

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
@@ -19,10 +21,11 @@ router = APIRouter(prefix="/orders", tags=["orders"])
     summary="Preview the active cart and issue a short-lived confirmation token",
 )
 def preview_current_order(
+    address_id: UUID | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OrderPreviewResponse:
-    return preview_order(db, current_user)
+    return preview_order(db, current_user, address_id=str(address_id) if address_id else None)
 
 
 @router.post(

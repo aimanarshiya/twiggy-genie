@@ -32,9 +32,15 @@ All three interfaces delegate to the exact same backend services in `backend/app
 - `restaurant_service.py` — Discovery, filtering, sorting, pagination, untrusted-data tagging.
 - `menu_service.py` — Menu retrieval with centralized **profile diet + allergen intersection** (`requested_diet` and `profile_allergens` cannot be widened by request parameters).
 - `cart_service.py` — Single-restaurant active cart, `SELECT ... FOR UPDATE` row locking, atomic upserts, version increments, rollback safety, and empty-cart normalization.
-- `order_service.py` — Integer-paise totals, short-lived `OrderConfirmation` snapshots, SHA-256 `preview_hash`, explicit confirmation & >₹2,000 reconfirmation gate, and DB-backed idempotency.
-- `order_tracking_service.py` — Ownership-scoped order reads and atomic conditional cancellation (`WHERE status IN ('confirmed', 'preparing')`).
+- `order_service.py` — Integer-paise totals, short-lived `OrderConfirmation` snapshots, SHA-256 `preview_hash` bound to cart contents and the selected address ID (without hashing address PII), explicit confirmation & >₹2,000 reconfirmation gate, and DB-backed idempotency. The private address snapshot is stored server-side; a newer preview for the same active cart supersedes earlier unconsumed confirmations.
+- `order_tracking_service.py` — Ownership-scoped order reads and customer cancellation through the centralized lifecycle service.
 - `genie_persistence_service.py` — Ownership-scoped conversations, last-12-message Gemini context window, reply-target validation, hard deletion cascade, and durable `client_message_id` idempotency.
+
+The order lifecycle service owns all order state changes: `placed → accepted → preparing → out_for_delivery → delivered`, with cancellation as a separate terminal path. The staging simulator is not available through customer APIs or MCP.
+
+`address_service.py` owns customer-scoped saved addresses, default selection, and order-preview destination snapshots. Tracking reports only a straight-line distance when both coordinate pairs are present; preparation is a menu-data estimate, and no road ETA is available without a routing provider.
+
+Delivery addresses are India-only: six-digit Indian PIN codes and optional Indian mobile numbers. PostgreSQL lifecycle concurrency coverage is pending because the integration test requires an isolated PostgreSQL test database; SQLite tests do not prove PostgreSQL row-lock behavior.
 
 | Interface | Tools / Surface | Auth Requirement |
 |---|---|---|
@@ -61,6 +67,11 @@ Migrations in `supabase/migrations/` are the single source of truth (never auto-
 2. `20261223203000_add_commerce_tables.sql` — `users`, `carts`, `cart_items`, `order_confirmations`, `orders`, `order_items`, `order_events`. RLS enabled with direct privileges restricted to trusted server role.
 3. `20261224205200_add_supabase_identity_to_users.sql` — Nullable Supabase identity mapping and `is_active` flag preserving internal foreign keys.
 4. `20261225223500_add_genie_conversations.sql` — `genie_conversations` and `genie_messages` with cascade hard-delete, `ix_genie_conversations_user_last_msg` / `ix_genie_conversations_user_status_last_msg` indexes, RLS policies, and PostgreSQL trigger enforcing same-conversation/same-user/user-role reply integrity.
+5. `20261227120000_order_lifecycle_states.sql` — **status/data transition**: rewrites existing `orders.status='confirmed'` values to `placed` and replaces the status constraint. Historical `order_events` remain unchanged; serialization maps their legacy `confirmed` labels to `placed`. The old backend writes `confirmed` and only cancels `confirmed`/`preparing` orders, so it cannot safely serve traffic after this migration.
+6. `20261227130000_add_delivery_addresses.sql` — adds customer-owned address storage and a nullable order address snapshot.
+7. `20261227140000_add_order_preparation_estimate.sql` — adds a nullable preparation estimate snapshot.
+
+Migrations `20261227120000`, `20261227130000`, and `20261227140000` have been applied to the staging Supabase project. This does not establish or claim production migration status. The lifecycle migration requires a coordinated cutover because the old backend writes `confirmed` and cannot safely operate after the status constraint changes. For staging, keep the old backend stopped and run the matching new backend/frontend; do not rerun migrations 5–7. For a fresh or separate environment, verify its own migration history, stop incompatible backend code, apply only missing migrations 5–7 in order after migrations 1–4 are present, verify schema and role access, then start matching application code. Existing orders remain; their address snapshots and preparation estimates remain null. There is no safe automatic rollback after orders enter new statuses: the old status constraint and semantics cannot represent those states and new events without a lossy mapping.
 
 **Money representation:** All commerce tables store exact integer **paise** (`currency = "INR"`). Zero floating-point arithmetic is used for totals or comparisons.
 
@@ -77,16 +88,20 @@ stateDiagram-v2
     OrderPreview --> NeedsReconfirm: Total > ₹2,000 (200000 paise)
     NeedsReconfirm --> Confirmed: explicit_confirmation + reconfirmed_above_threshold
     OrderPreview --> Confirmed: Total <= ₹2,000 + explicit_confirmation
-    Confirmed --> Preparing: (backend status transition)
-    Confirmed --> Cancelled: Atomic conditional UPDATE + order_cancelled event
-    Preparing --> Cancelled: Atomic conditional UPDATE + order_cancelled event
-    Preparing --> OutForDelivery
-    OutForDelivery --> Delivered
+    Placed --> Accepted: Staging simulator
+    Accepted --> Preparing: Staging simulator
+    Placed --> Cancelled: Atomic expected-state update + event
+    Preparing --> Cancelled: Atomic expected-state update + event
+    Preparing --> OutForDelivery: Staging simulator
+    OutForDelivery --> Delivered: Staging simulator
 ```
 
 - **Prompt-Injection Defense:** Restaurant names, descriptions, and dish names are scanned by `app/guardrails/prompt_injection.py`, wrapped as passive untrusted data for Gemini, flagged with `prompt_injection_detected`, and rendered strictly as escaped React text nodes (`zero dangerouslySetInnerHTML`).
 - **Gated Genie Tools:** `place_order`, `cancel_order`, and `clear_cart` (plus cross-restaurant `add_to_cart` conflicts) can **never** mutate state autonomously inside the model loop; they return `GeniePendingAction` cards that execute authoritative REST calls only after an explicit button click in the UI.
-- **No Fabricated Telemetry:** `is_open` reports `dataset_snapshot`; `OrderOut.tracking_note` explicitly states that live GPS, delivery partner identity, and real-time ETA are unavailable.
+- **No Fabricated Telemetry:** `is_open` reports `dataset_snapshot`. Without a routing provider, there is no road distance or ETA. With customer-supplied coordinates the app may show a labelled straight-line distance; preparation uses dish metadata and is not a guaranteed delivery time.
+- **Simulator Isolation:** `/api/staging/tracking/orders/{id}/advance` requires staging, `ALLOW_SIMULATED_TRACKING=true`, and a dedicated key. Production is rejected even if the flag is enabled. The simulator is not exposed through customer APIs or MCP.
+- **Order Event Audit:** The application writes a lifecycle event in the same transaction as each successful transition. This is an application-level audit log; the database does not enforce append-only immutability.
+- **Verification limits:** The deterministic benchmark values in the README are current local deterministic results, not live Gemini results or staging verification. Live Gemini evaluation has not been executed, graphical MCP Inspector verification is pending, and PostgreSQL lifecycle concurrency testing is pending an isolated test database.
 
 ---
 

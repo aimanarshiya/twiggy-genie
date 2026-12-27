@@ -93,6 +93,31 @@ def test_valid_staging_config_passes():
     cfg.validate_deployed_config()
 
 
+def test_staging_simulator_requires_dedicated_key_when_enabled():
+    with pytest.raises(ValidationError, match="TRACKING_SIMULATOR_API_KEY"):
+        Settings(_env_file=None, **_valid_staging_kwargs(allow_simulated_tracking=True))
+    cfg = Settings(
+        _env_file=None,
+        **_valid_staging_kwargs(
+            allow_simulated_tracking=True,
+            tracking_simulator_api_key="stage-only-" + "s" * 40,
+        ),
+    )
+    assert cfg.simulated_tracking_enabled is True
+
+
+def test_production_simulator_is_always_disabled_even_with_flag_and_key():
+    cfg = Settings(
+        _env_file=None,
+        **_valid_prod_kwargs(
+            allow_simulated_tracking=True,
+            tracking_simulator_api_key="prod-mistake-" + "p" * 40,
+        ),
+    )
+    assert cfg.allow_simulated_tracking is True
+    assert cfg.simulated_tracking_enabled is False
+
+
 def test_production_config_accepts_eval_token_disabled_without_api_key():
     cfg = Settings(_env_file=None, **_valid_prod_kwargs(eval_token_enabled=False, eval_token_api_key=None))
     assert cfg.eval_token_enabled is False

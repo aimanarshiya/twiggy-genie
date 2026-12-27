@@ -241,7 +241,7 @@ def register_tools(
         name="cancel_order",
         description=(
             "Cancel an order owned by the authenticated user if permitted by the order state machine "
-            "(confirmed/preparing only). Records a cancellation audit event."
+            "(placed/preparing only). Records a cancellation audit event."
         ),
     )
     def cancel_order_tool(order_id: str, reason: str) -> dict[str, Any]:

@@ -296,6 +296,8 @@ def _wrap_cart_for_model(ctx: GenieTurnContext, cart: CartViewResponse) -> dict[
 
 def _wrap_preview_for_model(ctx: GenieTurnContext, preview: OrderPreviewResponse) -> dict[str, Any]:
     data = preview.model_dump(mode="json")
+    # Delivery addresses are private customer data and are not needed by the model.
+    data.pop("delivery_address", None)
     if data.get("restaurant_name") is not None:
         data["restaurant_name"] = _scan_and_wrap(ctx, "restaurant_name", data["restaurant_name"])
     for item in data.get("items", []):
@@ -306,6 +308,7 @@ def _wrap_preview_for_model(ctx: GenieTurnContext, preview: OrderPreviewResponse
 
 def _wrap_order_for_model(ctx: GenieTurnContext, order: OrderOut) -> dict[str, Any]:
     data = order.model_dump(mode="json")
+    data.pop("delivery_address", None)
     if data.get("restaurant_name") is not None:
         data["restaurant_name"] = _scan_and_wrap(ctx, "restaurant_name", data["restaurant_name"])
     for item in data.get("items", []):

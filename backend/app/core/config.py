@@ -16,7 +16,7 @@ ENV_FILE = BACKEND_DIR / ".env"
 _DEPLOYED_ENVIRONMENTS = frozenset({"staging", "production"})
 _DISALLOWED_DEPLOYED_HOSTS = frozenset({"testserver", "localhost"})
 _PLACEHOLDER_SECRET_MARKERS = ("replace_with", "changeme", "example", "placeholder", "your_secret")
-_SENSITIVE_FIELDS = frozenset({"database_url", "jwt_secret", "eval_token_api_key", "ai_api_key"})
+_SENSITIVE_FIELDS = frozenset({"database_url", "jwt_secret", "eval_token_api_key", "tracking_simulator_api_key", "ai_api_key"})
 _DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -212,6 +212,7 @@ class Settings(BaseSettings):
     max_item_quantity: int = Field(default=50, ge=1, le=100)
     strict_allergen_verification: bool = False
     allow_simulated_tracking: bool = False
+    tracking_simulator_api_key: SecretStr | None = None
 
     # CORS
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -280,6 +281,7 @@ class Settings(BaseSettings):
         "database_url",
         "jwt_secret",
         "eval_token_api_key",
+        "tracking_simulator_api_key",
         "ai_provider",
         "ai_model",
         "ai_api_key",
@@ -362,6 +364,7 @@ class Settings(BaseSettings):
         database_url = _secret_value(self.database_url)
         jwt_secret = _secret_value(self.jwt_secret)
         eval_token_api_key = _secret_value(self.eval_token_api_key)
+        tracking_simulator_api_key = _secret_value(self.tracking_simulator_api_key)
 
         if not database_url:
             errors.append(f"DATABASE_URL is required in {env}.")
@@ -396,6 +399,12 @@ class Settings(BaseSettings):
                 )
             elif len(eval_token_api_key) < 16 or _looks_like_placeholder(eval_token_api_key):
                 errors.append(f"EVAL_TOKEN_API_KEY must be at least 16 non-placeholder characters in {env}.")
+
+        if env == "staging" and self.allow_simulated_tracking:
+            if not tracking_simulator_api_key:
+                errors.append("TRACKING_SIMULATOR_API_KEY is required when simulated tracking is enabled in staging.")
+            elif len(tracking_simulator_api_key) < 32 or _looks_like_placeholder(tracking_simulator_api_key):
+                errors.append("TRACKING_SIMULATOR_API_KEY must be at least 32 non-placeholder characters in staging.")
 
         if self.mcp_enabled:
             for field_name, url_val in (
@@ -432,6 +441,11 @@ class Settings(BaseSettings):
     def validate_production_config(self) -> None:
         """Backwards-compatible alias enforcing deployed config validation."""
         self.validate_deployed_config()
+
+    @property
+    def simulated_tracking_enabled(self) -> bool:
+        """The simulator is available only in explicitly configured staging."""
+        return self.environment == "staging" and self.allow_simulated_tracking
 
     @property
     def cors_origins_list(self) -> list[str]:

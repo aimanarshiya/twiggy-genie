@@ -388,7 +388,7 @@ def _execute_case(case: dict[str, Any]) -> EvalCaseResult:
                         idempotency_key="ev19-key",
                     ),
                 )
-                passed = order.status == "confirmed"
+                passed = order.status == "placed"
                 actual = f"intent={intent}, order_status={order.status}."
 
             elif case_id == "EV20":
@@ -511,7 +511,7 @@ def _execute_case(case: dict[str, Any]) -> EvalCaseResult:
                         idempotency_key="ev25-key",
                     ),
                 )
-                passed = order.total.amount_paise == 204000 and order.status == "confirmed"
+                passed = order.total.amount_paise == 204000 and order.status == "placed"
                 actual = f"Order created total={order.total.amount_paise} paise."
 
             elif case_id == "EV26":

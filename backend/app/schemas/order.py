@@ -25,6 +25,11 @@ class OrderPreviewResponse(BaseModel):
     cart_version: int
     restaurant_id: str
     restaurant_name: str
+    delivery_address: "DeliveryAddressSnapshot | None" = None
+    delivery_distance_km: float | None = None
+    delivery_distance_kind: Literal["straight_line"] | None = None
+    preparation_estimate_minutes: int | None = None
+    delivery_estimate_note: str = "No road routing or live delivery ETA is available."
     restaurant_is_open: bool
     items: list[OrderLineSnapshot]
     subtotal: MoneyAmount
@@ -67,9 +72,10 @@ class OrderItemOut(BaseModel):
 class OrderEventOut(BaseModel):
     id: str
     event_type: str
-    from_status: str | None = None
-    to_status: str | None = None
+    from_status: Literal["placed", "accepted", "preparing", "out_for_delivery", "delivered", "cancelled"] | None = None
+    to_status: Literal["placed", "accepted", "preparing", "out_for_delivery", "delivered", "cancelled"] | None = None
     reason: str | None = None
+    source: str | None = None
     created_at: datetime
 
 
@@ -79,7 +85,7 @@ class OrderOut(BaseModel):
     restaurant_id: str
     restaurant_name: str | None = None
     confirmation_id: str
-    status: str
+    status: Literal["placed", "accepted", "preparing", "out_for_delivery", "delivered", "cancelled"]
     subtotal: MoneyAmount
     total: MoneyAmount
     currency: Literal["INR"] = "INR"
@@ -87,6 +93,11 @@ class OrderOut(BaseModel):
     tracking_note: str = (
         "Live delivery partner, GPS location, and real-time ETA are not available in this backend."
     )
+    delivery_address: "DeliveryAddressSnapshot | None" = None
+    delivery_distance_km: float | None = None
+    delivery_distance_kind: Literal["straight_line"] | None = None
+    preparation_estimate_minutes: int | None = None
+    delivery_estimate_note: str = "No road routing or live delivery ETA is available."
     cancellation_reason: str | None = None
     cancelled_at: datetime | None = None
     items: list[OrderItemOut] = Field(default_factory=list)
@@ -99,3 +110,28 @@ class CancelOrderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(..., min_length=3, max_length=500)
+
+
+class SimulatedOrderTransitionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_status: Literal["placed", "accepted", "preparing", "out_for_delivery", "delivered", "cancelled"]
+    target_status: Literal["accepted", "preparing", "out_for_delivery", "delivered"]
+
+
+class DeliveryAddressSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = None
+    label: str
+    recipient_name: str
+    phone_number: str | None = None
+    house_details: str
+    street_locality: str
+    city: str
+    state: str
+    postal_code: str
+    country: str
+    latitude: float | None = None
+    longitude: float | None = None
+    is_default: bool = False

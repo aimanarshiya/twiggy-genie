@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import NAMESPACE_DNS, uuid5
 
 import pytest
@@ -9,11 +10,13 @@ from sqlalchemy import func, select
 from app.models.cart import Cart, CartItem
 from app.models.order import Order
 from app.schemas.auth import AuthenticatedUser, UserProfile
-from app.schemas.order import PlaceOrderRequest
+from app.schemas.common import MoneyAmount
+from app.schemas.order import DeliveryAddressSnapshot, OrderOut, PlaceOrderRequest
 from app.services import cart_service, order_service
 from app.services.genie_tools import (
     ALLOWED_GENIE_TOOLS,
     GenieTurnContext,
+    _wrap_order_for_model,
     dispatch_genie_tool,
     get_gemini_tool_declarations,
 )
@@ -58,7 +61,6 @@ def test_tool_declarations_validate_against_installed_google_genai_sdk():
     assert len(declarations) == len(ALLOWED_GENIE_TOOLS)
     names = {decl["name"] for decl in declarations}
     assert names == ALLOWED_GENIE_TOOLS
-
     validated = genai_interactions.CreateModelInteraction.model_validate(
         {
             "model": "gemini-3.5-flash-lite",
@@ -71,6 +73,22 @@ def test_tool_declarations_validate_against_installed_google_genai_sdk():
     assert validated.tools is not None
     assert len(validated.tools) == len(ALLOWED_GENIE_TOOLS)
 
+
+def test_genie_model_context_does_not_include_private_delivery_address():
+    order = OrderOut(
+        id="order-id", cart_id="cart-id", restaurant_id="R001", confirmation_id="confirm-id",
+        status="placed", subtotal=MoneyAmount.from_paise(10000), total=MoneyAmount.from_paise(10000),
+        delivery_address=DeliveryAddressSnapshot(
+            id="address-id", label="Home", recipient_name="Private Recipient", phone_number="9876543210",
+            house_details="Private Building", street_locality="Private Street", city="Bengaluru",
+            state="Karnataka", postal_code="560001", country="India",
+        ),
+        created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
+    )
+    payload = _wrap_order_for_model(None, order)  # type: ignore[arg-type]
+    assert "delivery_address" not in payload
+    assert "Private Recipient" not in str(payload)
+    assert "Private Street" not in str(payload)
 
 def test_disallowed_tool_is_blocked(db_session):
     _create_user_row(db_session, "u-block")
@@ -286,7 +304,7 @@ def test_place_order_clear_cart_and_cancel_order_never_execute_autonomously(db_s
     )
     assert cancel_err is False
     assert cancel_res["status"] == "requires_confirmation"
-    assert db_session.get(Order, order.id).status == "confirmed"
+    assert db_session.get(Order, order.id).status == "placed"
     assert any(a.action_type == "confirm_cancel_order" for a in ctx.pending_actions)
 
 
@@ -322,4 +340,4 @@ def test_order_ownership_isolation_in_track_and_cancel_tools(db_session):
     )
     assert cancel_err is True
     assert cancel_res["error_code"] == "ORDER_NOT_FOUND"
-    assert db_session.get(Order, order.id).status == "confirmed"
+    assert db_session.get(Order, order.id).status == "placed"

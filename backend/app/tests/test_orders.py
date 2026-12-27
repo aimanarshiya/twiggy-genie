@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
 from app.models.order import Order
+from app.models.order_event import OrderEvent
 
 
 def _auth_header(client, **profile) -> dict[str, str]:
@@ -33,7 +36,7 @@ def test_place_order_idempotency_and_confirmation_reuse(client):
     preview, first = _place_sample_order(client, headers, idempotency_key="retry-key-1")
     assert first.status_code == 201
     order_id = first.json()["id"]
-    assert first.json()["status"] == "confirmed"
+    assert first.json()["status"] == "placed"
     assert first.json()["is_simulated_status"] is False
     assert "not available" in first.json()["tracking_note"].lower()
     assert first.json()["events"][0]["event_type"] == "order_placed"
@@ -121,7 +124,7 @@ def test_cancel_order_state_machine(client, db_session):
     _, created = _place_sample_order(client, headers, idempotency_key="cancel-1")
     order_id = created.json()["id"]
 
-    # Cancel confirmed order -> succeeds and logs event
+    # Cancel placed order -> succeeds and logs event
     cancelled = client.post(
         f"/api/orders/{order_id}/cancel",
         headers=headers,
@@ -133,7 +136,7 @@ def test_cancel_order_state_machine(client, db_session):
     assert body["cancellation_reason"] == "Changed my mind"
     assert body["cancelled_at"] is not None
     assert body["events"][-1]["event_type"] == "order_cancelled"
-    assert body["events"][-1]["from_status"] == "confirmed"
+    assert body["events"][-1]["from_status"] == "placed"
     assert body["events"][-1]["to_status"] == "cancelled"
 
     # Double cancellation rejected
@@ -159,3 +162,50 @@ def test_cancel_order_state_machine(client, db_session):
     )
     assert blocked.status_code == 409
     assert blocked.json()["error"]["code"] == "ORDER_CANCELLATION_NOT_ALLOWED"
+
+
+def test_lifecycle_rejects_skips_repeats_and_terminal_transitions(client, db_session):
+    headers = _auth_header(client, user_id="lifecycle-u", diet="veg")
+    _, created = _place_sample_order(client, headers, idempotency_key="lifecycle-1")
+    order_id = created.json()["id"]
+    simulator_headers = {"X-Tracking-Simulator-Key": "x" * 40}
+
+    # The development/test environment rejects simulator operations even with a key.
+    denied = client.post(
+        f"/api/staging/tracking/orders/{order_id}/advance",
+        headers=simulator_headers,
+        json={"expected_status": "placed", "target_status": "accepted"},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TRACKING_SIMULATOR_DISABLED"
+
+    order = db_session.get(Order, order_id)
+    order.status = "accepted"
+    db_session.commit()
+    with pytest.raises(Exception) as exc_info:
+        from app.services.order_lifecycle_service import transition_order_status
+
+        transition_order_status(
+            db_session,
+            order_id=order_id,
+            expected_status="accepted",
+            target_status="out_for_delivery",
+            source="staging_simulator",
+        )
+    assert getattr(exc_info.value, "code", None) == "INVALID_ORDER_TRANSITION"
+    assert db_session.query(OrderEvent).filter_by(order_id=order_id).count() == 1
+
+
+def test_cancellation_policy_remains_placed_and_preparing_only(client, db_session):
+    headers = _auth_header(client, user_id="cancel-policy-u", diet="veg")
+    _, created = _place_sample_order(client, headers, idempotency_key="cancel-policy-1")
+    order = db_session.get(Order, created.json()["id"])
+    order.status = "accepted"
+    db_session.commit()
+    rejected = client.post(
+        f"/api/orders/{order.id}/cancel",
+        headers=headers,
+        json={"reason": "Cancel before preparation"},
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "ORDER_CANCELLATION_NOT_ALLOWED"

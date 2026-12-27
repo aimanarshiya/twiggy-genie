@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { RequireAuth } from "@/components/auth/RequireAuth";
 import { ProfileForm } from "@/components/profile/ProfileForm";
+import { AddressManager } from "@/components/profile/AddressManager";
 import { Spinner } from "@/components/ui/Spinner";
 
 export const metadata: Metadata = {
@@ -31,7 +32,7 @@ export default function ProfilePage() {
         }
       >
         <RequireAuth>
-          <ProfileForm />
+          <div className="space-y-8"><ProfileForm /><AddressManager /></div>
         </RequireAuth>
       </Suspense>
     </div>

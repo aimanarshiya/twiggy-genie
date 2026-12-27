@@ -498,7 +498,7 @@ def test_mcp_initialize_discovery_and_end_to_end_tools(db_engine):
                 is_err, order = _tool_result_json(body)
                 assert not is_err and isinstance(order, dict)
                 order_id = order["id"]
-                assert order["status"] == "confirmed"
+                assert order["status"] == "placed"
 
                 # 11. track_order: User A succeeds, User B blocked
                 _, body = await _rpc(

@@ -11,11 +11,11 @@ import { isApiError } from "@/lib/api/errors";
 import { cancelOrder, listOrders } from "@/lib/api/orders";
 import type { OrderOut } from "@/lib/api/types";
 
-const CANCELLABLE_STATUSES = new Set(["confirmed", "preparing"]);
+const CANCELLABLE_STATUSES = new Set(["placed", "preparing"]);
 
 function statusTone(status: string): string {
   switch (status) {
-    case "confirmed":
+    case "placed":
       return "border-diet-green-border bg-diet-green-soft text-diet-green";
     case "preparing":
       return "border-accent-border bg-accent-soft text-accent-hover";
@@ -91,6 +91,7 @@ function OrderHistoryCard({
             >
               {order.status.replaceAll("_", " ")}
             </span>
+            {order.is_simulated_status && <span className="rounded-full border border-warn-border bg-warn-soft px-2.5 py-0.5 text-[11px] font-semibold text-warn">Simulated status</span>}
           </div>
           <p className="font-mono text-[11px] text-charcoal-subtle break-all">
             Order #{order.id.slice(0, 8)} · Placed {formatDateTime(order.created_at)}
@@ -137,6 +138,7 @@ function OrderHistoryCard({
                 <span className="capitalize">
                   {ev.event_type.replaceAll("_", " ")}
                   {ev.to_status ? ` → ${ev.to_status.replaceAll("_", " ")}` : ""}
+                  {ev.source === "staging_simulator" ? " · staging simulator" : ""}
                   {ev.reason ? ` (${ev.reason})` : ""}
                 </span>
                 <span className="text-[11px] text-charcoal-subtle tabular-nums shrink-0">
@@ -153,6 +155,15 @@ function OrderHistoryCard({
           Cancellation reason: {order.cancellation_reason}
         </p>
       )}
+
+      {order.delivery_address && <p className="rounded-xl border border-border/70 bg-surface px-3 py-2 text-xs text-charcoal-muted">
+        Delivery to: {order.delivery_address.recipient_name}, {order.delivery_address.house_details}, {order.delivery_address.street_locality}, {order.delivery_address.city}, {order.delivery_address.state} {order.delivery_address.postal_code}
+      </p>}
+      {(order.delivery_distance_km != null || order.preparation_estimate_minutes != null) && <p className="rounded-xl border border-border/70 bg-surface px-3 py-2 text-xs text-charcoal-muted">
+        {order.delivery_distance_km != null ? `Straight-line distance ${order.delivery_distance_km} km. ` : ""}
+        {order.preparation_estimate_minutes != null ? `Maximum listed dish preparation estimate ${order.preparation_estimate_minutes} minutes. ` : ""}
+        No road travel estimate or live ETA is available.
+      </p>}
 
       <p className="rounded-xl border border-border/80 bg-surface-subtle px-3 py-2 text-[11px] text-charcoal-subtle leading-relaxed">
         {order.tracking_note}

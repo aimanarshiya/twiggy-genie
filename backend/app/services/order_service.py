@@ -3,10 +3,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -31,7 +32,9 @@ from app.schemas.order import (
     PlaceOrderRequest,
 )
 from app.services.cart_service import get_active_cart
+from app.services.address_service import get_checkout_address_snapshot
 from app.services.dietary_service import evaluate_dish_compliance
+from app.services.order_lifecycle_service import record_order_placed
 
 
 def _utc_now() -> datetime:
@@ -45,6 +48,15 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _straight_line_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    radius_km = 6371.0088
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lng2 - lng1)
+    value = math.sin(delta_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    return round(radius_km * 2 * math.atan2(math.sqrt(value), math.sqrt(1 - value)), 2)
+
+
 def compute_preview_hash(
     *,
     user_id: str,
@@ -55,8 +67,9 @@ def compute_preview_hash(
     total_paise: int,
     currency: str,
     requires_reconfirmation: bool,
+    delivery_address_id: str | None,
 ) -> str:
-    """Compute a deterministic SHA-256 hash binding confirmation to exact cart contents and total."""
+    """Bind confirmation to cart contents, total, and selected address without hashing PII."""
     payload = {
         "user_id": user_id,
         "cart_id": cart_id,
@@ -66,6 +79,7 @@ def compute_preview_hash(
         "total_paise": total_paise,
         "currency": currency,
         "requires_reconfirmation": requires_reconfirmation,
+        "delivery_address_id": delivery_address_id,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -79,6 +93,17 @@ def serialize_order(db: Session, order: Order) -> OrderOut:
     events = db.scalars(
         select(OrderEvent).where(OrderEvent.order_id == order.id).order_by(OrderEvent.created_at.asc(), OrderEvent.id.asc())
     ).all()
+    address_snapshot = order.delivery_address_snapshot
+    distance_km = None
+    if (
+        restaurant is not None
+        and address_snapshot
+        and address_snapshot.get("latitude") is not None
+        and address_snapshot.get("longitude") is not None
+    ):
+        distance_km = _straight_line_km(
+            float(address_snapshot["latitude"]), float(address_snapshot["longitude"]), restaurant.lat, restaurant.lng
+        )
 
     return OrderOut(
         id=order.id,
@@ -91,6 +116,15 @@ def serialize_order(db: Session, order: Order) -> OrderOut:
         total=MoneyAmount.from_paise(int(order.total_paise)),
         currency="INR",
         is_simulated_status=bool(order.is_simulated_status),
+        delivery_address=order.delivery_address_snapshot,
+        delivery_distance_km=distance_km,
+        delivery_distance_kind="straight_line" if distance_km is not None else None,
+        preparation_estimate_minutes=order.preparation_estimate_minutes,
+        delivery_estimate_note=(
+            "Straight-line distance only; this is not road distance. Preparation time is the maximum listed dish estimate; neither value is a guaranteed delivery ETA."
+            if distance_km is not None
+            else "No customer coordinates or road routing are available, so delivery distance and ETA are not estimated. Preparation time is the maximum listed dish estimate."
+        ),
         cancellation_reason=order.cancellation_reason,
         cancelled_at=order.cancelled_at,
         items=[
@@ -107,9 +141,12 @@ def serialize_order(db: Session, order: Order) -> OrderOut:
             OrderEventOut(
                 id=event.id,
                 event_type=event.event_type,
-                from_status=event.from_status,
-                to_status=event.to_status,
+                # Preserve raw historical events; expose their old initial label in
+                # the current lifecycle vocabulary without rewriting audit records.
+                from_status="placed" if event.from_status == "confirmed" else event.from_status,
+                to_status="placed" if event.to_status == "confirmed" else event.to_status,
                 reason=event.reason,
+                source=(event.metadata_json or {}).get("source"),
                 created_at=event.created_at,
             )
             for event in events
@@ -187,17 +224,32 @@ def _evaluate_cart_snapshot(
     return restaurant, lines, hash_items, subtotal_paise, dietary_ok, allergen_ok, warnings
 
 
-def preview_order(db: Session, user: AuthenticatedUser) -> OrderPreviewResponse:
+def preview_order(
+    db: Session,
+    user: AuthenticatedUser,
+    *,
+    address_id: str | None = None,
+) -> OrderPreviewResponse:
     """Create a short-lived order confirmation snapshot without placing an order."""
     settings = get_settings()
-    cart = get_active_cart(db, user.user_id)
+    # Serialize previews and checkout against the active cart. A newer preview
+    # supersedes every earlier unconsumed confirmation for this cart.
+    cart = get_active_cart(db, user.user_id, for_update=True)
     if cart is None:
         raise ConflictError("Cart is empty. Add items before previewing an order.", code="CART_EMPTY")
+    delivery_address = get_checkout_address_snapshot(db, user, address_id)
 
     restaurant, lines, hash_items, subtotal_paise, dietary_ok, allergen_ok, warnings = _evaluate_cart_snapshot(
         db, user, cart
     )
     total_paise = subtotal_paise  # No taxes or delivery fees defined in dataset; never fabricate.
+    prep_values = db.scalars(select(Dish.prep_minutes).where(Dish.id.in_([line.dish_id for line in lines]))).all()
+    preparation_estimate_minutes = max((int(value) for value in prep_values), default=None)
+    distance_km = None
+    if delivery_address and delivery_address.get("latitude") is not None and delivery_address.get("longitude") is not None:
+        distance_km = _straight_line_km(
+            float(delivery_address["latitude"]), float(delivery_address["longitude"]), restaurant.lat, restaurant.lng
+        )
 
     if user.profile.budget_inr is None:
         budget_status = "no_budget_set"
@@ -224,6 +276,7 @@ def preview_order(db: Session, user: AuthenticatedUser) -> OrderPreviewResponse:
         total_paise=total_paise,
         currency=settings.currency,
         requires_reconfirmation=requires_reconfirmation,
+        delivery_address_id=str(delivery_address["id"]) if delivery_address else None,
     )
 
     expires_at = _utc_now() + timedelta(seconds=settings.confirmation_ttl_seconds)
@@ -233,6 +286,8 @@ def preview_order(db: Session, user: AuthenticatedUser) -> OrderPreviewResponse:
         "allergen_check_passed": allergen_ok,
         "budget_status": budget_status,
         "warnings": warnings,
+        "delivery_address": delivery_address,
+        "preparation_estimate_minutes": preparation_estimate_minutes,
     }
 
     confirmation = OrderConfirmation(
@@ -249,6 +304,15 @@ def preview_order(db: Session, user: AuthenticatedUser) -> OrderPreviewResponse:
         snapshot_json=snapshot_payload,
         expires_at=expires_at,
     )
+    db.execute(
+        update(OrderConfirmation)
+        .where(
+            OrderConfirmation.user_id == user.user_id,
+            OrderConfirmation.cart_id == cart.id,
+            OrderConfirmation.consumed_at.is_(None),
+        )
+        .values(consumed_at=_utc_now())
+    )
     db.add(confirmation)
     db.commit()
     db.refresh(confirmation)
@@ -260,6 +324,15 @@ def preview_order(db: Session, user: AuthenticatedUser) -> OrderPreviewResponse:
         cart_version=cart.version,
         restaurant_id=restaurant.id,
         restaurant_name=restaurant.name,
+        delivery_address=delivery_address,
+        delivery_distance_km=distance_km,
+        delivery_distance_kind="straight_line" if distance_km is not None else None,
+        preparation_estimate_minutes=preparation_estimate_minutes,
+        delivery_estimate_note=(
+            "Straight-line distance only; this is not road distance. Preparation time is the maximum listed dish estimate; neither value is a guaranteed delivery ETA."
+            if distance_km is not None
+            else "No customer coordinates or road routing are available, so delivery distance and ETA are not estimated. Preparation time is the maximum listed dish estimate."
+        ),
         restaurant_is_open=restaurant.is_open,
         items=lines,
         subtotal=MoneyAmount.from_paise(subtotal_paise),
@@ -318,6 +391,45 @@ def place_order(
             f"Order confirmation '{request.confirmation_id}' was not found.",
             code="CONFIRMATION_NOT_FOUND",
         )
+    # Preserve the stable reuse response without waiting on an already-checked-out cart.
+    if confirmation.consumed_at is not None:
+        raise ConflictError(
+            "Order confirmation has already been used.",
+            code="CONFIRMATION_ALREADY_USED",
+        )
+
+    # Lock the cart before re-reading the confirmation. Preview creation takes
+    # the same lock, so a newly selected address cannot race an old confirmation
+    # into checkout after that confirmation has been superseded.
+    cart = db.scalar(
+        select(Cart)
+        .where(
+            Cart.id == confirmation.cart_id,
+            Cart.user_id == user.user_id,
+            Cart.status == "active",
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if cart is None:
+        raise ConflictError(
+            "The cart associated with this confirmation is no longer active.",
+            code="STALE_CONFIRMATION",
+        )
+    confirmation = db.scalar(
+        select(OrderConfirmation)
+        .where(
+            OrderConfirmation.id == request.confirmation_id,
+            OrderConfirmation.user_id == user.user_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if confirmation is None:
+        raise NotFoundError(
+            f"Order confirmation '{request.confirmation_id}' was not found.",
+            code="CONFIRMATION_NOT_FOUND",
+        )
     if confirmation.consumed_at is not None:
         raise ConflictError(
             "Order confirmation has already been used.",
@@ -346,18 +458,6 @@ def place_order(
         )
 
     # 5. Re-validate active cart contents, version, live prices, restaurant status & guardrails.
-    cart = db.scalar(
-        select(Cart).where(
-            Cart.id == confirmation.cart_id,
-            Cart.user_id == user.user_id,
-            Cart.status == "active",
-        )
-    )
-    if cart is None:
-        raise ConflictError(
-            "The cart associated with this confirmation is no longer active.",
-            code="STALE_CONFIRMATION",
-        )
     if cart.version != confirmation.cart_version:
         raise ConflictError(
             "Cart was modified after preview. Please generate a new order preview and confirm again.",
@@ -381,6 +481,11 @@ def place_order(
         total_paise=total_paise,
         currency=settings.currency,
         requires_reconfirmation=requires_reconfirmation,
+        delivery_address_id=(
+            str(confirmation.snapshot_json["delivery_address"]["id"])
+            if confirmation.snapshot_json.get("delivery_address")
+            else None
+        ),
     )
     if not hmac.compare_digest(live_hash, confirmation.preview_hash):
         raise ConflictError(
@@ -414,11 +519,13 @@ def place_order(
             restaurant_id=restaurant.id,
             confirmation_id=confirmation.id,
             idempotency_key=request.idempotency_key,
-            status="confirmed",
+            status="placed",
             subtotal_paise=subtotal_paise,
             total_paise=total_paise,
             currency=settings.currency,
             is_simulated_status=False,
+            delivery_address_snapshot=confirmation.snapshot_json.get("delivery_address"),
+            preparation_estimate_minutes=confirmation.snapshot_json.get("preparation_estimate_minutes"),
         )
         db.add(order)
         db.flush()
@@ -435,20 +542,15 @@ def place_order(
                 )
             )
 
-        db.add(
-            OrderEvent(
-                order_id=order.id,
-                actor_user_id=user.user_id,
-                event_type="order_placed",
-                from_status=None,
-                to_status="confirmed",
-                reason="Explicitly confirmed by user.",
-                metadata_json={
+        record_order_placed(
+            db,
+            order,
+            actor_user_id=user.user_id,
+            metadata={
                     "confirmation_id": confirmation.id,
                     "total_paise": total_paise,
                     "reconfirmed_above_threshold": bool(request.reconfirmed_above_threshold),
-                },
-            )
+            },
         )
         db.commit()
     except IntegrityError as exc:

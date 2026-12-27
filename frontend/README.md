@@ -1,5 +1,7 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+The existing `/profile` page includes private, India-only delivery address management (six-digit Indian PIN codes and optional Indian mobile numbers). Checkout binds a selected saved address to the order preview. Optional coordinates are manually supplied and used only for clearly labelled straight-line geographic distance; no road routing, travel duration, or live ETA is configured.
+
 ## Getting Started
 
 First, run the development server:

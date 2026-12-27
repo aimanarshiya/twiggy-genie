@@ -9,6 +9,8 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -34,11 +36,15 @@ class Order(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "idempotency_key", name="uq_orders_user_idempotency_key"),
         CheckConstraint(
-            "status IN ('confirmed', 'preparing', 'out_for_delivery', 'delivered', 'cancelled')",
+            "status IN ('placed', 'accepted', 'preparing', 'out_for_delivery', 'delivered', 'cancelled')",
             name="ck_orders_status",
         ),
         CheckConstraint("subtotal_paise >= 0", name="ck_orders_subtotal_nonneg"),
         CheckConstraint("total_paise >= 0", name="ck_orders_total_nonneg"),
+        CheckConstraint(
+            "preparation_estimate_minutes IS NULL OR preparation_estimate_minutes > 0",
+            name="ck_orders_preparation_estimate_positive",
+        ),
         CheckConstraint("currency = 'INR'", name="ck_orders_currency"),
     )
 
@@ -85,7 +91,7 @@ class Order(Base):
     status: Mapped[str] = mapped_column(
         String(30),
         nullable=False,
-        default="confirmed",
+        default="placed",
         index=True,
     )
 
@@ -110,6 +116,9 @@ class Order(Base):
         nullable=False,
         default=False,
     )
+
+    delivery_address_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    preparation_estimate_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     cancellation_reason: Mapped[str | None] = mapped_column(
         Text,

@@ -216,6 +216,11 @@ export interface OrderPreviewResponse {
   cart_version: number;
   restaurant_id: string;
   restaurant_name: string;
+  delivery_address: DeliveryAddress | null;
+  delivery_distance_km: number | null;
+  delivery_distance_kind: "straight_line" | null;
+  preparation_estimate_minutes: number | null;
+  delivery_estimate_note: string;
   restaurant_is_open: boolean;
   items: OrderLineSnapshot[];
   subtotal: MoneyAmount;
@@ -253,6 +258,7 @@ export interface OrderEventOut {
   from_status: string | null;
   to_status: string | null;
   reason: string | null;
+  source: string | null;
   created_at: string;
 }
 
@@ -262,12 +268,17 @@ export interface OrderOut {
   restaurant_id: string;
   restaurant_name: string | null;
   confirmation_id: string;
-  status: string;
+  status: "placed" | "accepted" | "preparing" | "out_for_delivery" | "delivered" | "cancelled";
   subtotal: MoneyAmount;
   total: MoneyAmount;
   currency: "INR";
   is_simulated_status: boolean;
   tracking_note: string;
+  delivery_address: DeliveryAddress | null;
+  delivery_distance_km: number | null;
+  delivery_distance_kind: "straight_line" | null;
+  preparation_estimate_minutes: number | null;
+  delivery_estimate_note: string;
   cancellation_reason: string | null;
   cancelled_at: string | null;
   items: OrderItemOut[];
@@ -275,6 +286,25 @@ export interface OrderOut {
   created_at: string;
   updated_at: string;
 }
+
+export interface DeliveryAddress {
+  id: string;
+  label: string;
+  recipient_name: string;
+  phone_number: string | null;
+  house_details: string;
+  street_locality: string;
+  city: string;
+  state: string;
+  postal_code: string;
+  country: string;
+  latitude: number | null;
+  longitude: number | null;
+  is_default: boolean;
+}
+
+export type DeliveryAddressInput = Omit<DeliveryAddress, "id" | "is_default"> & { is_default?: boolean };
+
 
 export interface CancelOrderRequest {
   reason: string;

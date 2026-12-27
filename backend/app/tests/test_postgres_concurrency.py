@@ -21,7 +21,7 @@ from app.database.base import Base
 from app.models import Cart, CartItem, Dish, Order, OrderEvent, Restaurant, User
 from app.schemas.auth import EvalTokenRequest
 from app.schemas.order import PlaceOrderRequest
-from app.services import auth_service, cart_service, order_service, order_tracking_service, supabase_user_service
+from app.services import auth_service, cart_service, order_lifecycle_service, order_service, order_tracking_service, supabase_user_service
 
 TEST_POSTGRES_URL = os.getenv("TEST_POSTGRES_URL")
 
@@ -251,6 +251,55 @@ def test_pg_concurrent_cancel_order_emits_exactly_one_event(pg_session_factory):
         assert event_count == 1
         db_order = s.get(Order, order.id)
         assert db_order is not None and db_order.status == "cancelled"
+
+
+def test_pg_concurrent_lifecycle_transition_emits_exactly_one_event(pg_session_factory):
+    user = _new_user(pg_session_factory, "pg-lifecycle")
+    with pg_session_factory() as s:
+        cart_service.add_to_cart(s, user, restaurant_id="R001", dish_id="D0001", quantity=1)
+        preview = order_service.preview_order(s, user)
+        order = order_service.place_order(
+            s,
+            user,
+            PlaceOrderRequest(
+                confirmation_id=preview.confirmation_id,
+                preview_hash=preview.preview_hash,
+                explicit_confirmation=True,
+                idempotency_key=f"pg-lifecycle-{uuid.uuid4()}",
+            ),
+        )
+
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    def worker(_: int):
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                order_lifecycle_service.transition_order_status(
+                    s,
+                    order_id=order.id,
+                    expected_status="placed",
+                    target_status="accepted",
+                    source="staging_simulator",
+                )
+                return "OK"
+            except ConflictError as exc:
+                return exc.code
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(worker, range(workers)))
+    assert results.count("OK") == 1
+    assert results.count("ORDER_STATUS_CONFLICT") == workers - 1
+    with pg_session_factory() as s:
+        saved = s.get(Order, order.id)
+        assert saved is not None and saved.status == "accepted"
+        event_count = s.scalar(
+            select(func.count()).select_from(OrderEvent).where(
+                OrderEvent.order_id == order.id, OrderEvent.event_type == "order_accepted"
+            )
+        )
+        assert event_count == 1
 
 
 def test_pg_concurrent_place_order_same_and_different_keys(pg_session_factory):

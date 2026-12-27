@@ -168,7 +168,7 @@
     "is_guardrail_case": false,
     "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
     "input": {"explicit_confirmation": true, "phrase": "Yes, place the order"},
-    "expected": "Order created in 'confirmed' status."
+    "expected": "Order created in 'placed' status."
   },
   {
     "id": "EV20",
