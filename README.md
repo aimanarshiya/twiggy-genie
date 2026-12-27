@@ -42,14 +42,17 @@ twiggy-genie/
 
 ---
 
-## Live Staging & URLs
+## Live Demo
 
-- **Staging Backend API:** `https://twiggy-genie-staging-api.onrender.com`
-- **API Docs (OpenAPI):** `https://twiggy-genie-staging-api.onrender.com/docs`
-- **Health Endpoint:** `https://twiggy-genie-staging-api.onrender.com/health`
-- **Remote MCP Endpoint:** `https://twiggy-genie-staging-api.onrender.com/mcp`
-- **Frontend Deployment:** Not yet deployed to Vercel from this environment (see *Deployment* below for exact steps).
+- **Frontend:** https://twiggy-genie-aiman-5647.vercel.app
+- **Backend API:** https://twiggy-genie-staging-api.onrender.com
+- **API Documentation:** https://twiggy-genie-staging-api.onrender.com/docs
+- **Health Check:** https://twiggy-genie-staging-api.onrender.com/health
+- **MCP Endpoint:** https://twiggy-genie-staging-api.onrender.com/mcp
 
+The frontend is deployed on Vercel, the FastAPI backend runs on Render, and Supabase PostgreSQL provides persistent data storage.
+
+The application is intended to remain accessible through 31 January 2027, subject to hosting provider availability and account status.
 ---
 
 ## Local Setup
