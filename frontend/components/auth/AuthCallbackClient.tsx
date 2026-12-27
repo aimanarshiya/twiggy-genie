@@ -35,7 +35,7 @@ function scrubUrlBar(targetPathname: string) {
 export function AuthCallbackClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { status: authStatus, user: activeUser } = useAuth();
+  const { status: authStatus, user: activeUser, syncSession } = useAuth();
   const [state, setState] = useState<CallbackState>("verifying");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [hadCallbackParams, setHadCallbackParams] = useState(true);
@@ -92,6 +92,7 @@ export function AuthCallbackClient() {
       }
 
       try {
+        let verifiedSession = null;
         if (hasPkceCode && code) {
           const { data, error } = await client.auth.exchangeCodeForSession(code);
           scrubUrlBar(window.location.pathname);
@@ -100,6 +101,7 @@ export function AuthCallbackClient() {
             setState("error");
             return;
           }
+          verifiedSession = data.session;
         } else if (hasOtpToken && tokenHash && otpType) {
           const { data, error } = await client.auth.verifyOtp({
             token_hash: tokenHash,
@@ -111,8 +113,13 @@ export function AuthCallbackClient() {
             setState("error");
             return;
           }
+          verifiedSession = data.session;
         }
 
+        // Synchronize global auth state immediately before redirecting to protected routes.
+        if (verifiedSession) {
+          syncSession(verifiedSession);
+        }
         setState("success");
         router.replace(nextPath);
       } catch {
@@ -123,7 +130,7 @@ export function AuthCallbackClient() {
     }
 
     void completeAuth();
-  }, [router, searchParams]);
+  }, [router, searchParams, syncSession]);
 
   const hasExistingSession = authStatus === "authenticated" && Boolean(activeUser);
 

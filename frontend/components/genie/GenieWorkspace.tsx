@@ -37,12 +37,12 @@ const MAX_MESSAGE_CHARS = 2000;
 
 const SUGGESTED_PROMPTS = [
   {
-    title: "Find South Indian food",
-    prompt: "Find top-rated South Indian restaurants in Bengaluru.",
+    title: "Spicy dish search",
+    prompt: "I want something very spicy within my budget.",
   },
   {
-    title: "Safe vegetarian dinner",
-    prompt: "Suggest vegetarian restaurants and help me find dishes under ₹400.",
+    title: "Find South Indian food",
+    prompt: "Find top-rated South Indian restaurants in my city.",
   },
   {
     title: "Review my cart",
@@ -110,13 +110,15 @@ interface FailedAttempt {
 }
 
 export function GenieWorkspace() {
-  const { getAccessToken } = useAuth();
+  const { status: authStatus, user, getAccessToken, refreshSession } = useAuth();
+  const activeUserId = authStatus === "authenticated" ? (user?.id ?? null) : null;
   const { cart, itemCount, refreshCart } = useCart();
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlConversationId = searchParams.get("c")?.trim() || null;
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileReady, setProfileReady] = useState(false);
   const [conversations, setConversations] = useState<GenieConversationSummary[]>([]);
   const [convsLoading, setConvsLoading] = useState(true);
   const [convsError, setConvsError] = useState<{ message: string; requestId: string | null } | null>(null);
@@ -150,20 +152,52 @@ export function GenieWorkspace() {
     [router],
   );
 
-  // Load saved customer profile for guardrail visibility strip
+  // Load saved customer profile once auth settles (single transient retry) before Genie starts.
   useEffect(() => {
+    if (!activeUserId) {
+      return;
+    }
     const controller = new AbortController();
-    getMe(getAccessToken)
-      .then((me) => {
-        if (!controller.signal.aborted) {
+    let active = true;
+
+    async function loadProfile() {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const me = await getMe(getAccessToken, controller.signal);
+          if (!active || controller.signal.aborted) return;
           setProfile(me.profile);
+          setProfileReady(true);
+          return;
+        } catch (err: unknown) {
+          if (!active || controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          const transient =
+            isApiError(err)
+            && (err.code === "NETWORK_ERROR" || err.code === "TOKEN_MISSING" || err.status >= 500);
+          if (attempt === 0 && transient) {
+            if (isApiError(err) && err.code === "TOKEN_MISSING") {
+              await refreshSession();
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 650));
+            continue;
+          }
+          setProfileReady(true);
+          return;
         }
-      })
-      .catch(() => {
-        // Non-fatal: backend still enforces profile server-side on every Genie turn.
-      });
-    return () => controller.abort();
-  }, [getAccessToken]);
+      }
+    }
+
+    void Promise.resolve().then(() => {
+      if (!active || controller.signal.aborted) return;
+      setProfileReady(false);
+      void loadProfile();
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [activeUserId, getAccessToken, refreshSession]);
 
   const loadConversations = useCallback(async () => {
     setConvsLoading(true);
@@ -186,6 +220,9 @@ export function GenieWorkspace() {
   }, [getAccessToken]);
 
   useEffect(() => {
+    if (!activeUserId) {
+      return;
+    }
     const controller = new AbortController();
     listGenieConversations(getAccessToken, { page: 1, page_size: 30 }, controller.signal)
       .then((data) => {
@@ -211,7 +248,7 @@ export function GenieWorkspace() {
         }
       });
     return () => controller.abort();
-  }, [getAccessToken]);
+  }, [activeUserId, getAccessToken]);
 
   const loadConversationThread = useCallback(
     async (conversationId: string) => {
@@ -637,7 +674,7 @@ export function GenieWorkspace() {
                         <button
                           key={item.title}
                           type="button"
-                          disabled={sending}
+                          disabled={sending || !profileReady}
                           onClick={() => void executeSend(item.prompt)}
                           className="group rounded-2xl border border-border bg-surface p-4 text-left transition-all hover:border-accent-border hover:bg-accent-soft/35 cursor-pointer disabled:opacity-60"
                         >
@@ -708,15 +745,19 @@ export function GenieWorkspace() {
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={handleComposerKeyDown}
                 maxLength={MAX_MESSAGE_CHARS}
-                disabled={sending}
-                placeholder="Ask for restaurants, safe dishes, cart updates, or an order preview…"
+                disabled={sending || !profileReady}
+                placeholder={
+                  profileReady
+                    ? "Ask for restaurants, safe dishes, cart updates, or an order preview…"
+                    : "Loading your saved preferences…"
+                }
                 className="flex-1 min-w-0 resize-none rounded-xl border border-border-strong bg-ivory/60 px-3.5 py-2.5 text-sm text-charcoal placeholder:text-charcoal-subtle/75 focus:outline-none focus:ring-2 focus:ring-accent/35 focus:border-accent disabled:opacity-60 leading-snug"
               />
               <Button
                 variant="primary"
                 size="md"
                 loading={sending}
-                disabled={!input.trim() || input.trim().length > MAX_MESSAGE_CHARS}
+                disabled={!profileReady || !input.trim() || input.trim().length > MAX_MESSAGE_CHARS}
                 onClick={handleSubmit}
                 className="h-11 px-4 sm:px-5 shrink-0"
               >

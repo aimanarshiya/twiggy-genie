@@ -68,7 +68,8 @@ function formatAllergenLabel(token: string): string {
 }
 
 export function ProfileForm() {
-  const { user, getAccessToken, signOut } = useAuth();
+  const { status: authStatus, user, getAccessToken, refreshSession, signOut } = useAuth();
+  const activeUserId = authStatus === "authenticated" ? (user?.id ?? null) : null;
   const router = useRouter();
 
   const [loading, setLoading] = useState(true);
@@ -138,44 +139,75 @@ export function ProfileForm() {
   }, [fetchProfile]);
 
   useEffect(() => {
+    if (!activeUserId) {
+      return;
+    }
+
     const controller = new AbortController();
     let active = true;
 
-    getMe(getAccessToken, controller.signal)
-      .then((result) => {
-        if (!active || controller.signal.aborted) return;
-        setAccount(result);
-        setDraft(profileToDraft(result.profile));
-        setFieldErrors({});
-        setLoadError(null);
-      })
-      .catch((err: unknown) => {
-        if (!active || (err instanceof DOMException && err.name === "AbortError")) return;
-        if (isApiError(err)) {
-          setLoadError({
-            message: err.userMessage,
-            requestId: err.requestId,
-            requiresReauth: err.status === 401,
-          });
-        } else {
-          setLoadError({
-            message: "Unable to load your preferences right now. Please try again.",
-            requestId: null,
-            requiresReauth: false,
-          });
-        }
-      })
-      .finally(() => {
-        if (active && !controller.signal.aborted) {
+    async function loadWithRetry() {
+      // Allow a single automatic retry for transient first-login races (cold start / session sync).
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const result = await getMe(getAccessToken, controller.signal);
+          if (!active || controller.signal.aborted) return;
+          setAccount(result);
+          setDraft(profileToDraft(result.profile));
+          setFieldErrors({});
+          setLoadError(null);
           setLoading(false);
+          return;
+        } catch (err: unknown) {
+          if (!active || controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+
+          const transient =
+            isApiError(err)
+            && (err.code === "NETWORK_ERROR"
+              || err.code === "TOKEN_MISSING"
+              || err.status >= 500);
+
+          if (attempt === 0 && transient) {
+            if (isApiError(err) && err.code === "TOKEN_MISSING") {
+              await refreshSession();
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 650));
+            if (!active || controller.signal.aborted) return;
+            continue;
+          }
+
+          if (isApiError(err)) {
+            setLoadError({
+              message: err.userMessage,
+              requestId: err.requestId,
+              requiresReauth: err.status === 401,
+            });
+          } else {
+            setLoadError({
+              message: "Unable to load your preferences right now. Please try again.",
+              requestId: null,
+              requiresReauth: false,
+            });
+          }
+          setLoading(false);
+          return;
         }
-      });
+      }
+    }
+
+    void Promise.resolve().then(() => {
+      if (!active || controller.signal.aborted) return;
+      setLoading(true);
+      setLoadError(null);
+      void loadWithRetry();
+    });
 
     return () => {
       active = false;
       controller.abort();
     };
-  }, [getAccessToken]);
+  }, [activeUserId, getAccessToken, refreshSession]);
 
   const pendingPatch = useMemo(() => {
     if (!account) return {};

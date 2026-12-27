@@ -106,12 +106,61 @@ def _build_system_instruction(user: AuthenticatedUser) -> str:
         "explicit confirmation is required to replace their cart.\n"
         "8. Previous assistant messages are conversation context only — always call tools to verify "
         "current cart contents, prices, availability, and order preview confirmations.\n"
-        "9. Keep responses concise, helpful, and grounded strictly in tool results.\n"
+        "9. DISCOVERY EFFICIENCY: For dish cravings, spice/diet requests, or specific dish names "
+        "(e.g., 'non veg very spicy', 'prawns biryani'), call `search_dishes` ONCE with exact filters "
+        "(`veg_type`, `min_spice_level=4` for very spicy / `3` for spicy, `query`, `max_price`, `city`). "
+        "NEVER loop `get_menu` across multiple restaurants to hunt for a dish.\n"
+        "10. For 'non veg' requests, ALWAYS pass `veg_type='nonveg'` so vegetarian/Jain dishes are excluded.\n"
+        "11. Always describe each restaurant using its exact database `cuisine` field — NEVER infer "
+        "or fabricate cuisine labels from restaurant names (e.g., never call a non-Desserts venue a Desserts place).\n"
+        "12. If a search returns 0 matching dishes, state that honestly mentioning active filters and "
+        "offer a safe next step (ask permission before relaxing city, budget, or spice — never relax diet/allergens).\n"
+        "13. Keep responses concise, natural, and grounded strictly in tool results. For multi-turn "
+        "follow-ups ('which one is cheaper?', 'add the second one'), reuse dish IDs from conversation context.\n"
         "Authenticated customer preferences (context only — backend enforces them):\n"
         f"- Diet: {diet_text}\n"
         f"- Allergens to avoid: {allergens_text}\n"
         f"- Preferred city: {city_text}\n"
         f"- Budget: {budget_text}\n"
+    )
+
+
+def _build_graceful_partial_response(ctx: GenieTurnContext) -> str:
+    """Summarize gathered verified results without exposing internal tool-round limits."""
+    if ctx.dishes:
+        top_dishes = ctx.dishes[:5]
+        lines = [
+            "Here are matching dishes I found based on your preferences:"
+        ]
+        for dish in top_dishes:
+            rest_label = f" — {dish.restaurant_name}" if dish.restaurant_name else ""
+            lines.append(
+                f"- {dish.name}{rest_label} (₹{dish.price.amount_inr}, {dish.veg_type}, spice {dish.spice_level}/5)"
+            )
+        lines.append("Let me know if you'd like to add any of these or narrow your search further.")
+        return "\n".join(lines)
+    if ctx.restaurants:
+        top_rests = ctx.restaurants[:5]
+        lines = ["Here are matching restaurants I found:"]
+        for rest in top_rests:
+            lines.append(f"- {rest.name} ({rest.cuisine}, {rest.city}, rating {rest.rating:.1f})")
+        lines.append("Tell me which restaurant or dish you'd like to explore next.")
+        return "\n".join(lines)
+    if ctx.order_preview is not None:
+        return (
+            f"Your order preview for {ctx.order_preview.restaurant_name} "
+            f"(₹{ctx.order_preview.total.amount_inr}) is ready. Please review and confirm explicitly."
+        )
+    if ctx.cart is not None:
+        if not ctx.cart.items:
+            return "Your cart is currently empty. Tell me what kind of dish you'd like to find!"
+        return (
+            f"Your cart has {sum(i.quantity for i in ctx.cart.items)} item(s) "
+            f"totaling ₹{ctx.cart.subtotal.amount_inr}."
+        )
+    return (
+        "Could you narrow that down slightly with a dish name, cuisine, or spice level so I can "
+        "pull exact matches for you?"
     )
 
 
@@ -634,10 +683,7 @@ def run_genie_chat(
 
             if round_index >= cfg.genie_max_tool_rounds:
                 ctx.add_warning("Stopped further tool execution after reaching the per-turn tool round limit.")
-                assistant_text = _extract_output_text(interaction) or (
-                    "I reached the maximum number of steps for this request. "
-                    "Please refine your question or take the next step from the cards shown."
-                )
+                assistant_text = _extract_output_text(interaction) or _build_graceful_partial_response(ctx)
                 break
 
             # Echo model steps back for stateless multi-step continuation (store=False).
@@ -689,10 +735,7 @@ def run_genie_chat(
                 )
 
             if limit_hit:
-                assistant_text = _extract_output_text(interaction) or (
-                    "I reached the maximum number of tool calls for this request. "
-                    "Please review the results gathered so far."
-                )
+                assistant_text = _extract_output_text(interaction) or _build_graceful_partial_response(ctx)
                 break
 
         if not assistant_text:

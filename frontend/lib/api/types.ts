@@ -122,6 +122,10 @@ export interface DishOut {
   rating: number;
   dietary_eligible: boolean | null;
   allergen_warnings: string[];
+  restaurant_name?: string | null;
+  restaurant_city?: string | null;
+  restaurant_cuisine?: string | null;
+  restaurant_is_open?: boolean | null;
 }
 
 export interface MenuQueryParams {

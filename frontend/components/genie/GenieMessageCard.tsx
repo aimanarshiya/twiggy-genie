@@ -217,12 +217,25 @@ function GenieDishCard({ dish }: { dish: DishOut }) {
             {dish.name}
           </h4>
 
+          {(dish.restaurant_name || dish.restaurant_cuisine || dish.restaurant_city) && (
+            <p className="text-[11px] text-charcoal-muted break-words">
+              {[dish.restaurant_name, dish.restaurant_cuisine, dish.restaurant_city]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
+
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-charcoal-muted">
             <span className="font-display font-semibold text-charcoal tabular-nums">
               ₹{dish.price.amount_inr}
             </span>
             <span className="tabular-nums">★ {dish.rating.toFixed(1)}</span>
             <span title={dish.prep_minutes_note}>~{dish.prep_minutes}m (dataset)</span>
+            {dish.restaurant_is_open === false && (
+              <span className="rounded-full border border-border-strong bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-charcoal-subtle">
+                Closed (dataset)
+              </span>
+            )}
           </div>
         </div>
 

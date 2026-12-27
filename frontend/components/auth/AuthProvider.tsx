@@ -27,6 +27,7 @@ interface AuthContextValue {
   ) => Promise<{ ok: boolean; errorMessage?: string }>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<Session | null>;
+  syncSession: (nextSession: Session | null) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -94,6 +95,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       subscriptionData.subscription.unsubscribe();
     };
   }, [initialConfig]);
+
+  const syncSession = useCallback((nextSession: Session | null): void => {
+    setSession(nextSession);
+    setStatus(nextSession ? "authenticated" : "unauthenticated");
+  }, []);
 
   const refreshSession = useCallback(async (): Promise<Session | null> => {
     const client = getSupabaseBrowserClient();
@@ -190,6 +196,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithMagicLink,
       signOut,
       refreshSession,
+      syncSession,
     }),
     [
       status,
@@ -199,6 +206,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithMagicLink,
       signOut,
       refreshSession,
+      syncSession,
     ],
   );
 

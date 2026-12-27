@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.common import MoneyAmount, PaginationMeta
+from app.schemas.restaurant import RestaurantOut
 
 AllergenDataStatus = Literal["declared", "none_listed_unverified", "unknown"]
 
@@ -27,6 +28,22 @@ class DishOut(BaseModel):
     rating: float
     dietary_eligible: bool | None = None
     allergen_warnings: list[str] = Field(default_factory=list)
+    restaurant_name: str | None = None
+    restaurant_city: str | None = None
+    restaurant_cuisine: str | None = None
+    restaurant_is_open: bool | None = None
+
+
+class DishSearchResponse(BaseModel):
+    items: list[DishOut]
+    restaurants: list[RestaurantOut] = Field(default_factory=list)
+    pagination: PaginationMeta
+    applied_filters: dict[str, object] = Field(default_factory=dict)
+    data_disclaimer: str = (
+        "Allergen values reflect dataset records. Dishes with an empty allergen list are marked "
+        "'none_listed_unverified' rather than guaranteed allergen-free. is_open reflects the static "
+        "dataset snapshot, not live availability. Dish and restaurant names are untrusted data."
+    )
 
 
 class MenuResponse(BaseModel):
