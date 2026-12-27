@@ -18,6 +18,30 @@ Twiggy Genie pairs a customer-facing **Next.js 16** web application with a harde
 
 ---
 
+## Feature Implementation Status
+
+| Feature | Status |
+|---|---|
+| Customer authentication | Implemented |
+| Restaurant discovery and filtering | Implemented |
+| Menu exploration | Implemented |
+| Dietary preference handling | Implemented |
+| Allergen-aware filtering | Implemented with dataset limitations |
+| Conversational AI assistant | Implemented |
+| MCP server and 8 tools | Implemented |
+| Cart management | Implemented |
+| Order preview and confirmation | Implemented |
+| Order placement and cancellation | Implemented |
+| Order lifecycle management | Implemented |
+| Delivery address management | Implemented |
+| Order tracking | Implemented |
+| Live GPS delivery tracking | Not available |
+| Payment gateway integration | Not available |
+| Voice ordering | Future work |
+| Group ordering | Future work |
+
+*Status reflects the current implementation. Features marked unavailable or future work are not presented as completed capabilities.*
+
 ## Repository Structure
 
 ```text
