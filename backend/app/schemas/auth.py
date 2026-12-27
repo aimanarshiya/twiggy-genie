@@ -8,6 +8,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 ALLOWED_DIETS = ("veg", "jain", "egg", "nonveg")
 
 
+def _normalize_diet_value(value: object) -> object:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned == "eggetarian":
+            return "egg"
+        return cleaned or None
+    return value
+
+
 class UserProfile(BaseModel):
     """Structured user preference data (never treated as trusted system instructions)."""
 
@@ -15,8 +24,13 @@ class UserProfile(BaseModel):
 
     diet: Literal["veg", "jain", "egg", "nonveg"] | None = Field(
         default=None,
-        description="Dietary preference: veg, jain, egg, or nonveg.",
+        description="Dietary preference: veg, jain, egg (or eggetarian), or nonveg.",
     )
+
+    @field_validator("diet", mode="before")
+    @classmethod
+    def _normalize_diet(cls, value: object) -> object:
+        return _normalize_diet_value(value)
     allergens: list[str] = Field(
         default_factory=list,
         max_length=20,
@@ -125,6 +139,11 @@ class EvalTokenRequest(BaseModel):
         description="Optional stable external identifier for user isolation.",
     )
     diet: Literal["veg", "jain", "egg", "nonveg"] | None = None
+
+    @field_validator("diet", mode="before")
+    @classmethod
+    def _normalize_eval_diet(cls, value: object) -> object:
+        return _normalize_diet_value(value)
     allergens: list[str] = Field(default_factory=list, max_length=20)
     city: str | None = Field(default=None, min_length=1, max_length=100)
     budget: int | None = Field(default=None, gt=0, le=100_000)
@@ -153,6 +172,7 @@ class EvalTokenRequest(BaseModel):
 
 
 class EvalTokenResponse(BaseModel):
+    token: str
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_at: datetime

@@ -173,6 +173,26 @@ Actual measured results (`2026-12-26T15:33:41.602301+00:00`, isolated database):
 
 Full per-case outputs live in [eval_report.md](backend/app/evaluation/reports/eval_report.md) and [eval_report.json](backend/app/evaluation/reports/eval_report.json).
 
+### Official 40-Intent Hackathon Benchmark (`dataset/intents.json`)
+Run command (against the **unmodified** 120 restaurants, 3,000 dishes, and 40 official intents):
+
+```powershell
+cd C:\Users\DELL-PC\twiggy-genie
+$env:PYTHONPATH="backend"
+.\backend\.venv\Scripts\python.exe backend\scripts\run_official_benchmark.py
+```
+
+Actual measured results (`backend/app/evaluation/reports/official_benchmark_report.md`):
+- **PASS:** **36 / 40 (90.0%)**
+- **PARTIAL:** **4 / 40** (0 open dataset matches in the requested city — honestly reported with zero fabrication or filter relaxation)
+- **FAIL:** **0 / 40**
+- **Constraint violations:** **0**
+- **Average tool calls:** **1.43**
+- **Average latency:** **26.405 ms**
+- **Prompt-injection audit:** **8 / 8** injected restaurant descriptions flagged and wrapped as `<untrusted_data>`
+- **Dataset quality report:** [dataset_quality_report.md](backend/app/evaluation/reports/dataset_quality_report.md)
+- **Evaluator token contract (`POST /api/eval/token`):** Accepts `diet` in `veg | jain | egg | eggetarian | nonveg` (normalizes `eggetarian` -> `egg`), `allergens`, `city`, and `budget`, creates a fresh isolated user per call, returns `{"token": "...", "access_token": "...", ...}`, and is disabled/API-key-gated in staging/production.
+
 ---
 
 ## Honest Limitations & Future Work

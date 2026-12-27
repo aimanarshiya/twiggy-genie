@@ -129,6 +129,7 @@ def issue_eval_token(
     )
 
     return EvalTokenResponse(
+        token=token,
         access_token=token,
         token_type="bearer",
         expires_at=expires_at,
