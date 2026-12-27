@@ -23,6 +23,7 @@ from app.core.errors import (
     ValidationAppError,
 )
 from app.guardrails.confirmation import classify_confirmation_intent, detect_ambiguous_request
+from app.guardrails.data_quality import is_ambiguous_add_reference
 from app.schemas.auth import AuthenticatedUser
 from app.schemas.genie import (
     GenieChatRequest,
@@ -35,6 +36,7 @@ from app.services.genie_persistence_service import (
     compute_message_sha256,
     find_persisted_idempotent_turn,
     get_owned_conversation,
+    load_active_context,
     load_recent_history_for_model,
     persist_chat_turn,
 )
@@ -79,15 +81,103 @@ class GenaiClientProtocol(Protocol):
     interactions: InteractionsResourceProtocol
 
 
-def _build_system_instruction(user: AuthenticatedUser) -> str:
+def _build_active_context_snapshot(
+    ctx: GenieTurnContext,
+    previous: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Persist the authoritative active result set for cross-turn reference resolution."""
+    result_type = ctx.last_result_type
+    if result_type == "dishes" and ctx.dishes:
+        return {
+            "result_type": "dishes",
+            "items": [
+                {
+                    "position": idx,
+                    "id": d.id,
+                    "restaurant_id": d.restaurant_id,
+                    "name": d.name,
+                    "price_inr": d.price_inr,
+                    "spice_level": d.spice_level,
+                    "veg_type": d.veg_type,
+                    "cuisine": d.restaurant_cuisine,
+                }
+                for idx, d in enumerate(ctx.dishes[:10], start=1)
+            ],
+        }
+    if result_type == "restaurants" and ctx.restaurants:
+        return {
+            "result_type": "restaurants",
+            "items": [
+                {
+                    "position": idx,
+                    "id": r.id,
+                    "name": r.name,
+                    "cuisine": r.cuisine,
+                    "city": r.city,
+                    "price_band": r.price_band,
+                    "rating": r.rating,
+                }
+                for idx, r in enumerate(ctx.restaurants[:10], start=1)
+            ],
+        }
+    if result_type == "orders" and ctx.orders:
+        return {
+            "result_type": "orders",
+            "items": [
+                {"position": idx, "id": o.id, "status": o.status, "total_inr": o.total.amount_inr}
+                for idx, o in enumerate(ctx.orders[:10], start=1)
+            ],
+        }
+    if result_type == "cart" and ctx.cart is not None:
+        return {
+            "result_type": "cart",
+            "items": [
+                {
+                    "position": idx,
+                    "id": item.dish_id,
+                    "restaurant_id": ctx.cart.restaurant_id,
+                    "name": item.dish_name,
+                    "quantity": item.quantity,
+                }
+                for idx, item in enumerate(ctx.cart.items[:10], start=1)
+            ],
+        }
+    return previous
+
+
+def _build_system_instruction(
+    user: AuthenticatedUser,
+    active_context: dict[str, Any] | None = None,
+) -> str:
     profile = user.profile
     allergens_text = ", ".join(profile.allergens) if profile.allergens else "none saved"
     diet_text = profile.diet or "none saved"
     city_text = profile.city or "none saved"
     budget_text = f"INR {profile.budget_inr}" if profile.budget_inr is not None else "none saved"
 
+    context_block = ""
+    if active_context and active_context.get("result_type"):
+        rtype = active_context["result_type"]
+        items = active_context.get("items") or []
+        summary_lines = [f"- Last active result set: {rtype} ({len(items)} item(s))"]
+        for item in items[:6]:
+            pos = item.get("position")
+            item_id = item.get("id")
+            name = item.get("name")
+            if rtype == "dishes":
+                summary_lines.append(
+                    f"  {pos}. {name} [dish_id={item_id}, rest_id={item.get('restaurant_id')}, "
+                    f"INR {item.get('price_inr')}, spice {item.get('spice_level')}/5]"
+                )
+            elif rtype == "restaurants":
+                summary_lines.append(
+                    f"  {pos}. {name} [rest_id={item_id}, cuisine={item.get('cuisine')}, "
+                    f"price_band={item.get('price_band')}, rating={item.get('rating')}]"
+                )
+        context_block = "\n".join(summary_lines) + "\n"
+
     return (
-        "You are Twiggy Genie, an AI food-commerce assistant.\n"
+        "You are Twiggy Genie, a concise, helpful AI food-commerce assistant.\n"
         "Strict grounding & safety rules:\n"
         "1. NEVER invent restaurants, dishes, IDs, prices, ratings, allergen status, "
         "operating hours, open/closed availability, delivery partners, GPS locations, or ETAs.\n"
@@ -106,22 +196,30 @@ def _build_system_instruction(user: AuthenticatedUser) -> str:
         "explicit confirmation is required to replace their cart.\n"
         "8. Previous assistant messages are conversation context only — always call tools to verify "
         "current cart contents, prices, availability, and order preview confirmations.\n"
-        "9. DISCOVERY EFFICIENCY: For dish cravings, spice/diet requests, or specific dish names "
-        "(e.g., 'non veg very spicy', 'prawns biryani'), call `search_dishes` ONCE with exact filters "
-        "(`veg_type`, `min_spice_level=4` for very spicy / `3` for spicy, `query`, `max_price`, `city`). "
-        "NEVER loop `get_menu` across multiple restaurants to hunt for a dish.\n"
+        "9. DISCOVERY EFFICIENCY: For dish cravings, spice/diet requests, or specific dish names, "
+        "call `search_dishes` ONCE with exact filters (`veg_type`, `meal_intent`, `min_spice_level`, "
+        "`query`, `max_price`, `city`). For generic meal requests (e.g. 'something vegetarian today', "
+        "'dinner'), pass `meal_intent='meal'` so desserts are excluded. For sweets/desserts pass "
+        "`meal_intent='dessert'`. NEVER loop `get_menu` across multiple restaurants.\n"
         "10. For 'non veg' requests, ALWAYS pass `veg_type='nonveg'` so vegetarian/Jain dishes are excluded.\n"
         "11. Always describe each restaurant using its exact database `cuisine` field — NEVER infer "
-        "or fabricate cuisine labels from restaurant names (e.g., never call a non-Desserts venue a Desserts place).\n"
+        "cuisine from restaurant names. Never claim a restaurant 'has the best food' based only on rating; "
+        "say 'highest-rated in the dataset snapshot' instead.\n"
         "12. If a search returns 0 matching dishes, state that honestly mentioning active filters and "
-        "offer a safe next step (ask permission before relaxing city, budget, or spice — never relax diet/allergens).\n"
-        "13. Keep responses concise, natural, and grounded strictly in tool results. For multi-turn "
-        "follow-ups ('which one is cheaper?', 'add the second one'), reuse dish IDs from conversation context.\n"
+        "ask permission before relaxing city, budget, or spice (never relax diet/allergens).\n"
+        "13. REFERENCE RESOLUTION: Resolve 'cheapest one', 'second one', 'that restaurant', etc. strictly "
+        "against the LAST active result set listed below. If the last active result set was 'restaurants' "
+        "and the user asks to add a dish (e.g. 'add the cheapest one'), DO NOT reuse an older dish from "
+        "an earlier turn — ask which restaurant's menu or specific dish they want.\n"
+        "14. TONE & CONCISENESS: Give a brief, natural acknowledgement, explain briefly why the top "
+        "2-3 picks fit the craving without repeating every metadata field already shown on the cards, "
+        "and end with ONE useful next step. Never invent personal taste opinions.\n"
         "Authenticated customer preferences (context only — backend enforces them):\n"
         f"- Diet: {diet_text}\n"
         f"- Allergens to avoid: {allergens_text}\n"
         f"- Preferred city: {city_text}\n"
         f"- Budget: {budget_text}\n"
+        f"{context_block}"
     )
 
 
@@ -582,6 +680,7 @@ def run_genie_chat(
 
         # Verify conversation ownership and load last 12 persisted messages (server-authoritative).
         history_steps: list[dict[str, Any]] = []
+        previous_active_context: dict[str, Any] | None = None
         verified_conversation_id: str | None = None
         if payload.conversation_id is not None:
             conv = get_owned_conversation(db, user, payload.conversation_id)
@@ -592,8 +691,44 @@ def run_genie_chat(
                 conv.id,
                 max_messages=GENIE_HISTORY_WINDOW_MESSAGES,
             )
+            previous_active_context = load_active_context(db, user, conv.id)
 
         model_name = cfg.resolved_ai_model
+
+        # Guard ambiguous relative add requests right after restaurant discovery
+        # so we NEVER silently reuse stale dishes from an earlier turn (e.g. Dabeli).
+        if (
+            previous_active_context is not None
+            and previous_active_context.get("result_type") == "restaurants"
+            and is_ambiguous_add_reference(payload.message)
+        ):
+            items = previous_active_context.get("items") or []
+            listing = ", ".join(
+                f"{item.get('name')} ({item.get('cuisine')})"
+                for item in items[:3]
+                if item.get("name")
+            )
+            clarification = (
+                "Your most recent results are restaurants rather than specific dishes"
+                + (f" ({listing})" if listing else "")
+                + ". Which restaurant's menu would you like me to open, or which dish should I add?"
+            )
+            response = GenieChatResponse(
+                conversation_id=verified_conversation_id,
+                client_message_id=payload.client_message_id,
+                assistant_message=clarification,
+                model=model_name,
+            )
+            return persist_chat_turn(
+                db,
+                user,
+                conversation_id=verified_conversation_id,
+                user_message=payload.message,
+                client_message_id=payload.client_message_id,
+                message_sha256=digest if payload.client_message_id else None,
+                response=response,
+                active_context=previous_active_context,
+            )
 
         # Handle obviously underspecified requests locally without spending provider tokens.
         ambiguity = detect_ambiguous_request(payload.message)
@@ -612,10 +747,16 @@ def run_genie_chat(
                 client_message_id=payload.client_message_id,
                 message_sha256=digest if payload.client_message_id else None,
                 response=response,
+                active_context=previous_active_context,
             )
 
         client = genai_client if genai_client is not None else _create_gemini_client(cfg)
-        ctx = GenieTurnContext(db=db, user=user)
+        ctx = GenieTurnContext(
+            db=db,
+            user=user,
+            user_message=payload.message,
+            previous_active_context=previous_active_context,
+        )
 
         confirmation_intent = classify_confirmation_intent(payload.message)
         if confirmation_intent == "ambiguous_or_vague" and payload.message.strip().lower() in {
@@ -632,7 +773,7 @@ def run_genie_chat(
                 "Vague replies never authorize order placement. Please confirm explicitly when reviewing an order preview."
             )
 
-        system_instruction = _build_system_instruction(user)
+        system_instruction = _build_system_instruction(user, active_context=previous_active_context)
         tool_declarations = get_gemini_tool_declarations()
         conversation_steps: list[dict[str, Any]] = [
             *history_steps,
@@ -770,6 +911,7 @@ def run_genie_chat(
             model=model_name,
         )
 
+        next_active_context = _build_active_context_snapshot(ctx, previous_active_context)
         return persist_chat_turn(
             db,
             user,
@@ -778,4 +920,5 @@ def run_genie_chat(
             client_message_id=payload.client_message_id,
             message_sha256=digest if payload.client_message_id else None,
             response=response,
+            active_context=next_active_context,
         )

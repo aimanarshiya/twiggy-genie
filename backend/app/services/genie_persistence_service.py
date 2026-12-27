@@ -404,6 +404,37 @@ def find_persisted_idempotent_turn(
     return _rebuild_chat_response_from_pair(user_msg, assistant_msg)
 
 
+def load_active_context(
+    db: Session,
+    user: AuthenticatedUser,
+    conversation_id: str,
+) -> dict[str, Any] | None:
+    """Load the latest persisted conversational result-set marker (dishes vs restaurants)."""
+    conv = get_owned_conversation(db, user, conversation_id)
+    latest_assistant = db.scalars(
+        select(GenieMessage)
+        .where(
+            GenieMessage.conversation_id == conv.id,
+            GenieMessage.user_id == user.user_id,
+            GenieMessage.role == "assistant",
+        )
+        .order_by(GenieMessage.seq.desc())
+        .limit(6)
+    ).all()
+
+    for row in latest_assistant:
+        cards = row.cards_json or {}
+        active = cards.get("active_context")
+        if isinstance(active, dict) and active.get("result_type") in {
+            "dishes",
+            "restaurants",
+            "orders",
+            "cart",
+        }:
+            return active
+    return None
+
+
 def persist_chat_turn(
     db: Session,
     user: AuthenticatedUser,
@@ -413,6 +444,7 @@ def persist_chat_turn(
     client_message_id: str | None,
     message_sha256: str | None,
     response: GenieChatResponse,
+    active_context: dict[str, Any] | None = None,
 ) -> GenieChatResponse:
     """Persist user + assistant messages atomically and return the updated response.
 
@@ -431,6 +463,8 @@ def persist_chat_turn(
         ),
         "orders": [o.model_dump(mode="json") for o in response.orders],
     }
+    if active_context is not None:
+        cards_payload["active_context"] = active_context
     usage = response.usage
     cost_decimal: Decimal | None = None
     if usage is not None and usage.estimated_cost_usd is not None:

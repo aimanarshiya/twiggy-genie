@@ -233,6 +233,8 @@ def search_dishes(
     query: str | None = None,
     city: str | None = None,
     cuisine: str | None = None,
+    exclude_cuisines: list[str] | None = None,
+    deprioritize_cuisines: list[str] | None = None,
     veg_type: str | None = None,
     vegetarian_only: bool = False,
     jain_friendly: bool | None = None,
@@ -289,6 +291,14 @@ def search_dishes(
         stmt = stmt.where(func.lower(Restaurant.city) == city.strip().lower())
     if cuisine and cuisine.strip():
         stmt = stmt.where(func.lower(Restaurant.cuisine) == cuisine.strip().lower())
+    excluded_cuisines_norm = {
+        c.strip().lower() for c in (exclude_cuisines or []) if c and c.strip()
+    }
+    if excluded_cuisines_norm:
+        stmt = stmt.where(func.lower(Restaurant.cuisine).notin_(sorted(excluded_cuisines_norm)))
+    deprioritized_cuisines_norm = {
+        c.strip().lower() for c in (deprioritize_cuisines or []) if c and c.strip()
+    }
 
     tokens: list[str] = []
     if query and query.strip():
@@ -355,28 +365,33 @@ def search_dishes(
         filtered_pairs.append((dish_out, restaurant))
 
     # Prioritize declared allergen metadata when allergen exclusions are active so
-    # clearly verified records appear ahead of unverified empty lists.
-    def _unverified_rank(d: DishOut) -> int:
-        if not excluded:
-            return 0
-        return 0 if d.allergen_data_status == "declared" else 1
+    # clearly verified records appear ahead of unverified empty lists, and rank
+    # deprioritized cuisines (e.g. Desserts on generic searches) behind meals.
+    def _rank_prefix(d: DishOut) -> tuple[int, int]:
+        unverified = 0
+        if excluded and d.allergen_data_status != "declared":
+            unverified = 1
+        deprioritized = 0
+        if deprioritized_cuisines_norm and (d.restaurant_cuisine or "").lower() in deprioritized_cuisines_norm:
+            deprioritized = 1
+        return (deprioritized, unverified)
 
     if sort_by == "price_asc":
-        filtered_pairs.sort(key=lambda p: (_unverified_rank(p[0]), p[0].price_inr, -p[0].rating, p[0].id))
+        filtered_pairs.sort(key=lambda p: (*_rank_prefix(p[0]), p[0].price_inr, -p[0].rating, p[0].id))
     elif sort_by == "price_desc":
-        filtered_pairs.sort(key=lambda p: (_unverified_rank(p[0]), -p[0].price_inr, -p[0].rating, p[0].id))
+        filtered_pairs.sort(key=lambda p: (*_rank_prefix(p[0]), -p[0].price_inr, -p[0].rating, p[0].id))
     elif sort_by == "prep_asc":
-        filtered_pairs.sort(key=lambda p: (_unverified_rank(p[0]), p[0].prep_minutes, -p[0].rating, p[0].id))
+        filtered_pairs.sort(key=lambda p: (*_rank_prefix(p[0]), p[0].prep_minutes, -p[0].rating, p[0].id))
     elif sort_by == "name_asc":
-        filtered_pairs.sort(key=lambda p: (_unverified_rank(p[0]), p[0].name.lower(), p[0].id))
+        filtered_pairs.sort(key=lambda p: (*_rank_prefix(p[0]), p[0].name.lower(), p[0].id))
     elif sort_by == "rating_desc":
-        filtered_pairs.sort(key=lambda p: (_unverified_rank(p[0]), -p[0].rating, p[0].price_inr, p[0].id))
+        filtered_pairs.sort(key=lambda p: (*_rank_prefix(p[0]), -p[0].rating, p[0].price_inr, p[0].id))
     elif sort_by == "spice_desc" or (sort_by == "relevance" and min_spice_level is not None and min_spice_level >= 3):
         filtered_pairs.sort(
-            key=lambda p: (_unverified_rank(p[0]), -p[0].spice_level, -p[0].rating, p[0].price_inr, p[0].id)
+            key=lambda p: (*_rank_prefix(p[0]), -p[0].spice_level, -p[0].rating, p[0].price_inr, p[0].id)
         )
     else:
-        filtered_pairs.sort(key=lambda p: (_unverified_rank(p[0]), -p[0].rating, p[0].price_inr, p[0].id))
+        filtered_pairs.sort(key=lambda p: (*_rank_prefix(p[0]), -p[0].rating, p[0].price_inr, p[0].id))
 
     total = len(filtered_pairs)
     start = (page - 1) * page_size
@@ -392,6 +407,7 @@ def search_dishes(
         "query": query.strip() if query and query.strip() else None,
         "city": city.strip() if city and city.strip() else None,
         "cuisine": cuisine.strip() if cuisine and cuisine.strip() else None,
+        "exclude_cuisines": sorted(excluded_cuisines_norm),
         "requested_diet": requested_diet,
         "veg_type": veg_type,
         "vegetarian_only": vegetarian_only or None,

@@ -11,6 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError, ConflictError
+from app.guardrails.data_quality import (
+    detect_restaurant_cuisine_mismatch,
+    is_ambiguous_add_reference,
+)
 from app.guardrails.prompt_injection import scan_untrusted_text, wrap_untrusted_data
 from app.schemas.auth import AuthenticatedUser
 from app.schemas.cart import CartViewResponse
@@ -81,6 +85,14 @@ class SearchDishesArgs(BaseModel):
         description="Set true ONLY if the customer explicitly asked for dishes outside their saved city.",
     )
     cuisine: str | None = Field(default=None, max_length=80)
+    meal_intent: Literal["any", "meal", "dessert", "snack"] = Field(
+        default="any",
+        description=(
+            "Use 'meal' for generic lunch/dinner/meal requests (excludes Desserts so items like "
+            "Peanut Chikki are not mixed into meals). Use 'dessert' when the user wants sweets/desserts, "
+            "'snack' for street-food snacks, or 'any' when searching by a specific dish name."
+        ),
+    )
     veg_type: Literal["veg", "egg", "nonveg"] | None = Field(
         default=None,
         description="Filter strictly to 'veg', 'egg', or 'nonveg'. For 'non veg' cravings pass 'nonveg'.",
@@ -203,6 +215,9 @@ class GenieTurnContext:
     prompt_injection_detected: bool = False
     added_dish_keys: set[tuple[str, str]] = field(default_factory=set)
     seen_call_signatures: set[str] = field(default_factory=set)
+    user_message: str = ""
+    previous_active_context: dict[str, Any] | None = None
+    last_result_type: Literal["dishes", "restaurants", "orders", "cart"] | None = None
 
     def add_warning(self, message: str) -> None:
         if message and message not in self.warnings:
@@ -362,8 +377,19 @@ def _exec_search_restaurants(ctx: GenieTurnContext, args: SearchRestaurantsArgs)
         page=args.page,
         page_size=args.page_size,
     )
-    model_items: list[dict[str, Any]] = []
+
+    # Rank cuisine-consistent venues ahead of synthetic name/cuisine mismatches when
+    # doing default rating-based recommendations (never silently drops explicit name lookups).
+    items_with_flags: list[tuple[RestaurantOut, bool, str | None]] = []
     for restaurant in res.items:
+        is_mismatch, suggested = detect_restaurant_cuisine_mismatch(restaurant.name, restaurant.cuisine)
+        items_with_flags.append((restaurant, is_mismatch, suggested))
+    if args.sort_by == "rating_desc" and not args.name:
+        items_with_flags.sort(key=lambda entry: (1 if entry[1] else 0, -entry[0].rating, entry[0].id))
+
+    model_items: list[dict[str, Any]] = []
+    mismatch_count = 0
+    for restaurant, is_mismatch, suggested in items_with_flags:
         ctx.record_restaurant(restaurant)
         dumped = restaurant.model_dump(mode="json")
         dumped["name"] = _scan_and_wrap(ctx, "restaurant_name", dumped.get("name"))
@@ -371,16 +397,34 @@ def _exec_search_restaurants(ctx: GenieTurnContext, args: SearchRestaurantsArgs)
             dumped["description"] = _scan_and_wrap(
                 ctx, "restaurant_description", dumped.get("description")
             )
+        if is_mismatch:
+            mismatch_count += 1
+            dumped["cuisine_name_mismatch"] = True
+            dumped["data_quality_note"] = (
+                f"Name contains a keyword suggesting '{suggested}', but authoritative DB cuisine is "
+                f"'{restaurant.cuisine}'. Always report the DB cuisine '{restaurant.cuisine}' verbatim "
+                "and never describe this venue as the cuisine implied by its name."
+            )
         model_items.append(dumped)
+
+    if res.items:
+        ctx.last_result_type = "restaurants"
+
+    payload: dict[str, Any] = {
+        "items": model_items,
+        "applied_city": effective_city,
+        "pagination": res.pagination.model_dump(mode="json"),
+        "data_disclaimer": res.data_disclaimer,
+    }
+    if mismatch_count:
+        payload["data_quality_warning"] = (
+            f"{mismatch_count} restaurant(s) have synthetic names that conflict with their authoritative "
+            "DB cuisine field. Do not infer cuisine from restaurant names or claim 'best food' from rating alone."
+        )
 
     return _ToolExecutionOutcome(
         status="ok",
-        result_for_model={
-            "items": model_items,
-            "applied_city": effective_city,
-            "pagination": res.pagination.model_dump(mode="json"),
-            "data_disclaimer": res.data_disclaimer,
-        },
+        result_for_model=payload,
         summary=f"Found {len(res.items)} restaurant(s) (total {res.pagination.total}).",
     )
 
@@ -394,11 +438,28 @@ def _exec_search_dishes(ctx: GenieTurnContext, args: SearchDishesArgs) -> _ToolE
     if effective_max_price is None and not args.ignore_budget and ctx.user.profile.budget_inr is not None:
         effective_max_price = ctx.user.profile.budget_inr
 
+    # Map meal_intent strictly using the authoritative DB `cuisine` column (no fabricated dish categories).
+    effective_cuisine = args.cuisine
+    exclude_cuisines: list[str] | None = None
+    deprioritize_cuisines: list[str] | None = None
+
+    if args.meal_intent == "dessert" and not effective_cuisine:
+        effective_cuisine = "Desserts"
+    elif args.meal_intent == "snack" and not effective_cuisine:
+        effective_cuisine = "Street Food"
+    elif args.meal_intent == "meal" and not effective_cuisine:
+        exclude_cuisines = ["Desserts"]
+        deprioritize_cuisines = ["Street Food"]
+    elif args.meal_intent == "any" and not effective_cuisine and not args.query:
+        deprioritize_cuisines = ["Desserts"]
+
     res = menu_service.search_dishes(
         ctx.db,
         query=args.query,
         city=effective_city,
-        cuisine=args.cuisine,
+        cuisine=effective_cuisine,
+        exclude_cuisines=exclude_cuisines,
+        deprioritize_cuisines=deprioritize_cuisines,
         veg_type=args.veg_type,
         vegetarian_only=args.vegetarian_only,
         jain_friendly=args.jain_friendly,
@@ -437,10 +498,14 @@ def _exec_search_dishes(ctx: GenieTurnContext, args: SearchDishesArgs) -> _ToolE
             )
         model_restaurants.append(dumped_r)
 
+    if res.items:
+        ctx.last_result_type = "dishes"
+
     result_payload: dict[str, Any] = {
         "items": model_items,
         "restaurants": model_restaurants,
         "applied_filters": res.applied_filters,
+        "meal_intent": args.meal_intent,
         "pagination": res.pagination.model_dump(mode="json"),
         "data_disclaimer": res.data_disclaimer,
     }
@@ -484,6 +549,9 @@ def _exec_get_menu(ctx: GenieTurnContext, args: GetMenuArgs) -> _ToolExecutionOu
         dumped["name"] = _scan_and_wrap(ctx, "dish_name", dumped.get("name"))
         model_items.append(dumped)
 
+    if res.items:
+        ctx.last_result_type = "dishes"
+
     return _ToolExecutionOutcome(
         status="ok",
         result_for_model={
@@ -500,6 +568,28 @@ def _exec_get_menu(ctx: GenieTurnContext, args: GetMenuArgs) -> _ToolExecutionOu
 
 
 def _exec_add_to_cart(ctx: GenieTurnContext, args: AddToCartArgs) -> _ToolExecutionOutcome:
+    # Block stale dish reuse when the customer uses an ambiguous reference
+    # ("add the cheapest one") right after a restaurant discovery turn.
+    prev_type = (ctx.previous_active_context or {}).get("result_type")
+    if (
+        ctx.last_result_type is None
+        and prev_type == "restaurants"
+        and is_ambiguous_add_reference(ctx.user_message)
+    ):
+        return _ToolExecutionOutcome(
+            status="blocked",
+            error_code="AMBIGUOUS_REFERENCE",
+            result_for_model={
+                "error_code": "AMBIGUOUS_REFERENCE",
+                "message": (
+                    "The most recent results were restaurants, not dishes. "
+                    "Do NOT add a dish from an older search turn. Ask the customer which "
+                    "restaurant's menu or specific dish they would like to add."
+                ),
+            },
+            summary="Blocked ambiguous add-to-cart reference after restaurant results.",
+        )
+
     dedup_key = (args.restaurant_id.strip(), args.dish_id.strip())
     if dedup_key in ctx.added_dish_keys:
         return _ToolExecutionOutcome(
@@ -570,6 +660,7 @@ def _exec_add_to_cart(ctx: GenieTurnContext, args: AddToCartArgs) -> _ToolExecut
 
     ctx.added_dish_keys.add(dedup_key)
     ctx.cart = cart
+    ctx.last_result_type = "cart"
     for warning in cart.warnings:
         ctx.add_warning(warning)
 
@@ -615,6 +706,7 @@ def _exec_remove_cart_item(ctx: GenieTurnContext, args: RemoveCartItemArgs) -> _
 def _exec_view_cart(ctx: GenieTurnContext, _args: EmptyArgs) -> _ToolExecutionOutcome:
     cart = cart_service.view_cart(ctx.db, ctx.user)
     ctx.cart = cart
+    ctx.last_result_type = "cart"
     for warning in cart.warnings:
         ctx.add_warning(warning)
     return _ToolExecutionOutcome(
@@ -688,6 +780,8 @@ def _exec_list_orders(ctx: GenieTurnContext, _args: EmptyArgs) -> _ToolExecution
     for order in orders[:_MAX_ORDER_CARDS]:
         ctx.record_order(order)
         wrapped.append(_wrap_order_for_model(ctx, order))
+    if orders:
+        ctx.last_result_type = "orders"
     return _ToolExecutionOutcome(
         status="ok",
         result_for_model={"orders": wrapped, "total": len(orders)},
