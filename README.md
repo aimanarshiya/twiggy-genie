@@ -347,3 +347,9 @@ Twiggy Genie uses Supabase authentication with a passwordless email sign-in flow
 - Evaluator-specific credentials, if required, should be shared privately through the official hackathon submission channel.
 - No real payment gateway is integrated.
 - The deployed application is intended to remain accessible through 31 January 2027, subject to hosting provider availability.
+
+### Deployment Availability Notice
+
+The application is deployed using Vercel and Render's free hosting tiers. The backend may spin down after periods of inactivity, so the first request can take longer while the service wakes up. Subsequent requests should return to normal once the service is active.
+
+The project is intended to remain accessible through 31 January 2027, subject to free-tier hosting limitations and provider availability.
