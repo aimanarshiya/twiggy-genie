@@ -302,3 +302,48 @@ When ready to deploy the frontend to Vercel:
    - Staging backend `CORS_ORIGINS` on Render (`twiggy-genie-staging-api`).
    - Supabase Staging **Authentication → URL Configuration → Redirect URLs**.
 4. Verify magic-link login, `/restaurants`, `/genie`, and `/orders` against staging.
+
+## AI Usage & Development Transparency
+
+Twiggy Genie integrates Google's Gemini model through the Google GenAI Interactions API to understand natural-language requests and coordinate food-ordering workflows.
+
+### How AI is used
+
+- Understands conversational food requests and user intent.
+- Helps users discover restaurants and explore menus.
+- Interprets dietary preferences and constraints.
+- Selects and invokes available MCP tools.
+- Explains recommendations, cart contents and order information.
+
+### Backend responsibilities
+
+The backend remains responsible for authoritative application operations, including:
+- Restaurant and menu data retrieval.
+- Price calculations and cart management.
+- Dietary and allergen checks using available menu data.
+- Order previews and order lifecycle operations.
+- Authentication, authorization and data validation.
+
+### Development transparency
+
+AI-assisted development tools were used during implementation, debugging and documentation. Project code, integrations, tests and deployment configuration were reviewed during development.
+
+
+## Evaluator Access
+
+Twiggy Genie uses Supabase authentication with a passwordless email sign-in flow.
+
+### How to access
+
+1. Open the [Live Application](https://twiggy-genie-aiman-5647.vercel.app).
+2. Navigate to the sign-in page.
+3. Enter an authorized email address.
+4. Complete authentication using the magic link received by email.
+5. Explore restaurant discovery, menus, dietary preferences, cart management and order workflows.
+
+### Important Notes
+
+- Authentication requires access to the email inbox used for sign-in.
+- Evaluator-specific credentials, if required, should be shared privately through the official hackathon submission channel.
+- No real payment gateway is integrated.
+- The deployed application is intended to remain accessible through 31 January 2027, subject to hosting provider availability.
